@@ -1,6 +1,6 @@
 {
   "rewrites": [
-    { "source": "/api/:path*", "destination": "https://REPLACE-WITH-WORKER-SUBDOMAIN.workers.dev/api/:path*" }
+    { "source": "/api/:path*", "destination": "https://mm-cms.supportdesk-a17.workers.dev/api/:path*" }
   ],
   "headers": [
     {
