@@ -247,3 +247,23 @@ tbody tr:last-child td { border-bottom: 0; }
   .top .btn.ghost { padding: 6px 8px; }
   .top select { max-width: 130px; }
 }
+
+/* hero: what needs doing and the key facts */
+.attention { margin-top: 12px; padding: 8px 12px; border-radius: 10px; font-weight: 600; background: rgba(255, 213, 138, .16); color: #ffe3ad; border: 1px solid rgba(255, 213, 138, .35); }
+.attention.high { background: rgba(255, 180, 171, .16); color: #ffd0c9; border-color: rgba(255, 180, 171, .4); }
+.facts { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-top: 14px; }
+.fact span { display: block; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: #9fb4cc; }
+.fact strong { font-size: 14px; font-weight: 600; overflow-wrap: anywhere; }
+
+/* the story of the case */
+.story-tools { margin-bottom: 6px; }
+.line { align-items: start; }
+.line.key .line-text { font-weight: 600; }
+.line.key .when { color: var(--ink); font-weight: 600; }
+.line-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 4px; }
+.actor { font-size: 11px; font-weight: 700; border-radius: 6px; padding: 1px 7px; background: #edf1f5; color: var(--ink-2); }
+.actor.member { background: var(--blue-soft); color: var(--blue); } .actor.ulink { background: var(--teal-soft); color: var(--teal-2); }
+.actor.insurer { background: var(--violet-soft); color: var(--violet); } .actor.provider { background: var(--amber-soft); color: var(--amber); }
+.gap { text-align: center; font-size: 12px; color: var(--amber); background: var(--amber-soft); border-radius: 999px; padding: 2px 10px; margin: 6px auto; width: fit-content; }
+.gap.now { background: var(--red-soft); color: var(--red); }
+a.file { text-decoration: none; color: var(--blue); } a.file:hover { border-color: var(--blue); background: var(--blue-soft); }

@@ -68,6 +68,38 @@ async function writeBrief(env, caseId) {
   });
 }
 
+// Finds a file in Freshdesk and returns its short-lived download address. Read-only: two GET calls at most per page of conversations.
+async function fileLink(env, where) {
+  const base = `https://${env.FRESHDESK_DOMAIN || 'ulinkclaimsteam'}.freshdesk.com/api/v2`;
+  const headers = { authorization: 'Basic ' + btoa(`${env.FRESHDESK_API_KEY}:X`) };
+  const pick = (list) => {
+    const all = list || [];
+    return all.find((a) => a.name === where.name && (where.size == null || a.size === where.size)) || all.find((a) => a.name === where.name) || null;
+  };
+  let found = null;
+  if (String(where.source_id).startsWith('ticket:')) {
+    const res = await fetch(`${base}/tickets/${where.ticket_id}`, { headers });
+    if (res.ok) found = pick((await res.json()).attachments);
+  } else {
+    const conv = String(where.source_id).replace('conv:', '');
+    for (let page = 1; page <= 5 && !found; page++) {
+      const res = await fetch(`${base}/tickets/${where.ticket_id}/conversations?per_page=100&page=${page}`, { headers });
+      if (!res.ok) break;
+      const list = await res.json();
+      const hit = list.find((c) => String(c.id) === conv);
+      if (hit) { found = pick(hit.attachments); break; }
+      if (list.length < 100) break;
+    }
+  }
+  const url = found && found.attachment_url;
+  return url && /^https:\/\//.test(url) ? url : null;
+}
+
+function page(text, status) {
+  return new Response(`<!doctype html><meta charset="utf-8"><title>Ulink Myanmar CMS</title><p style="font:16px system-ui;margin:40px">${text}</p>`,
+    { status, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' } });
+}
+
 // Answers a question about one case. The answer is streamed as plain text so the first words show within a second or two.
 async function chat(env, ctx, caseId, question, actor) {
   if (!env.OPENAI_API_KEY) return json({ ok: false, error: 'The AI chat is not switched on yet.' });
@@ -218,6 +250,17 @@ export default {
         if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
         const ev = await rpc(env, 'cms_api_event', { p_id: m[1] });
         return ev ? json(ev) : json({ error: 'not_found' }, 404);
+      }
+
+      m = path.match(/^\/api\/events\/([^/]+)\/files\/(\d{1,3})$/);
+      if (m && request.method === 'GET') {
+        if (!UUID.test(m[1])) return page('That file link is not valid.', 400);
+        if (!env.FRESHDESK_API_KEY) return page('Opening files is not switched on yet. Open the ticket in Freshdesk to see this file.', 503);
+        const where = await rpc(env, 'cms_api_event_file', { p_id: m[1], p_index: Number(m[2]), p_actor: actor });
+        if (!where || !where.ok) return page('That file is no longer listed on this message.', 404);
+        const link = await fileLink(env, where);
+        if (!link) return page('Freshdesk did not return this file. It may have been removed. Open the ticket in Freshdesk to check.', 404);
+        return new Response(null, { status: 302, headers: { location: link, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
       }
 
       m = path.match(/^\/api\/suggestions\/([^/]+)\/(accept|reject)$/);

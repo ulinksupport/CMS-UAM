@@ -16,6 +16,10 @@ function mockDb() {
     if (u.includes('/agents?id=')) return new Response(null, { status: 204 });
     if (u.endsWith('/rpc/cms_api_cases')) return new Response(JSON.stringify({ total: 0, rows: [] }), { status: 200 });
     if (u.endsWith('/rpc/cms_api_case')) return new Response(JSON.stringify({ case: null }), { status: 200 });
+    if (u.endsWith('/rpc/cms_api_event_file')) return new Response(JSON.stringify({ ok: true, ticket_id: 123456, source_id: 'conv:77', name: 'invoice.pdf', size: 10 }), { status: 200 });
+    if (u.includes('.freshdesk.com/api/v2/tickets/123456/conversations')) {
+      return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [{ name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' }] }]), { status: 200 });
+    }
     if (u.endsWith('/rpc/cms_api_chat_start')) return new Response(JSON.stringify(chatStart), { status: 200 });
     if (u.endsWith('/rpc/cms_ai_job')) return new Response(JSON.stringify({ case_id: 'c', fingerprint: 'fp', model: 'm', messages: [{ role: 'user', content: 'x' }] }), { status: 200 });
     if (u.startsWith('https://api.openai.com/')) {
@@ -163,5 +167,17 @@ test('api flow', async (t) => {
     await Promise.all(pending);
     const saved = calls.find((c) => c.url.endsWith('/rpc/cms_ai_save'));
     assert.equal(JSON.parse(saved.body).p_fingerprint, 'fp');
+  });
+
+  await t.test('files open through a fresh Freshdesk link, only when signed in and switched on', async () => {
+    const id = '3dd8479b-50e9-427e-885a-526590d34262';
+    assert.equal((await worker.fetch(req(`/api/events/${id}/files/0`), env)).status, 401);
+    assert.equal((await worker.fetch(req(`/api/events/${id}/files/0`, { headers: { cookie } }), env)).status, 503);
+    calls = [];
+    const res = await worker.fetch(req(`/api/events/${id}/files/0`, { headers: { cookie } }), { ...env, FRESHDESK_API_KEY: 'fd-key' });
+    assert.equal(res.status, 302);
+    assert.equal(res.headers.get('location'), 'https://files.example/invoice.pdf?sig=1');
+    assert.equal(JSON.parse(calls[0].body).p_actor, 'agent@example.com');
+    assert.ok(calls.filter((c) => c.url.includes('freshdesk.com')).every((c) => c.method === 'GET'));
   });
 });

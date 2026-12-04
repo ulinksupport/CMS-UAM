@@ -8,7 +8,9 @@
   var TABS = [['closed', 'Closed'], ['all', 'All cases']];
   var KPIS = [['open', 'Open cases'], ['needs_reply', 'Needs reply'], ['complaints', 'Open complaints'], ['unlinked', 'Links to check'], ['overdue', 'Overdue in Freshdesk']];
   var ASKS = ['What is the latest on this case?', 'What is still missing, and who are we waiting for?', 'Draft a short update for the member in Burmese', 'Summarise this case in five lines for a handover'];
-  var VIEWS = [['summary', 'Summary'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes']];
+  var VIEWS = [['summary', 'Story'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes'], ['files', 'Files']];
+  var ACTOR = { member: 'Member', provider: 'Provider', insurer: 'Insurer', ulink: 'Ulink' };
+  var FACTS = [['cf_claim_amount', 'Claimed'], ['cf_approved_claim_amount', 'Approved'], ['cf_log_amount', 'LOG amount'], ['cf_hospital_name', 'Hospital'], ['cf_treatment_date', 'Treatment'], ['cf_complete_claim_date', 'Documents complete'], ['cf_claims_assessment_date', 'Assessed']];
   var STAGES = [['intake', 'Received'], ['documents', 'Documents'], ['assessment', 'Assessment'], ['payment', 'Payment'], ['end', 'Closed']];
   var ROLE = { primary: 'Claim / LOG', complaint: 'Complaint', noc: 'NOC', other: 'Other' };
   var WAITING = { ulink: 'Ulink', member: 'the member', provider: 'the provider', insurer: 'the insurer', none: 'nobody' };
@@ -208,7 +210,7 @@
   // Put the breaks back so a message reads the way it was written.
   function tidy(t) {
     t = String(t || '').replace(/\r\n?/g, '\n').replace(/[\u00a0\u2007\u202f]/g, ' ').replace(/\u200b/g, '');
-    if (t.indexOf('\n') < 0) t = t.replace(/ {6,}/g, '\n\n').replace(/ {3,5}/g, '\n').replace(/ {2}/g, ' ');
+    if (t.indexOf('\n') < 0) t = t.replace(/ {6,}/g, '\n\n').replace(/ {2,5}/g, '\n');
     else t = t.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/[ \t]{2,}/g, ' ');
     return t.replace(/\n{3,}/g, '\n\n').trim();
   }
@@ -233,6 +235,21 @@
     if (main.overdue) top.appendChild(el('span', 'pill red', 'Overdue in Freshdesk'));
     head.appendChild(top);
     head.appendChild(el('div', 'sub', [c.insurer, c.claim_id ? 'Claim ' + c.claim_id : null, main.type, d.tickets.length + (d.tickets.length === 1 ? ' ticket' : ' tickets'), 'opened ' + fmt(c.opened_at)].filter(Boolean).join('  ·  ')));
+    var ov = (brief() && brief().overview && brief().overview.overview) || {};
+    var att = ov.attention || {};
+    if (c.status !== 'closed' && (att.level === 'high' || att.level === 'medium') && att.reason) {
+      head.appendChild(el('div', 'attention ' + att.level, (att.level === 'high' ? 'Act now: ' : 'To do: ') + att.reason));
+    }
+    var facts = (ov.key_facts || []).filter(function (f) { return f && f.label && f.value; }).slice(0, 6).map(function (f) { return [f.label, f.value]; });
+    if (!facts.length) {
+      var fl = main.fields || {};
+      FACTS.forEach(function (f) { var v = String(fl[f[0]] == null ? '' : fl[f[0]]).trim(); if (v && !/^[-0.\s]*$/.test(v)) facts.push([f[1], /^\d{4}-\d{2}-\d{2}/.test(v) ? fmt(v).split(',')[0] : v]); });
+    }
+    if (facts.length) {
+      var strip = el('div', 'facts');
+      facts.forEach(function (f) { strip.appendChild(add(el('div', 'fact'), el('span', null, f[0]), el('strong', null, f[1]))); });
+      head.appendChild(strip);
+    }
     var idx = -1;
     STAGES.forEach(function (s, i) { if (s[0] === main.stage) idx = i; });
     if (c.status === 'closed') idx = STAGES.length - 1;
@@ -357,10 +374,17 @@
     }
     if (e.attachments && e.attachments.length) {
       var ul = el('div', 'files');
-      e.attachments.forEach(function (x) { ul.appendChild(el('span', 'file', x.name || 'file')); });
+      e.attachments.forEach(function (x, i) { ul.appendChild(fileLink(e, x, i)); });
       item.appendChild(ul);
     }
     return item;
+  }
+  function size(n) { n = Number(n); if (!n) return ''; return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  function fileLink(e, x, i) {
+    var a = el('a', 'file', x.name || 'file');
+    a.href = '/api/events/' + encodeURIComponent(e.id) + '/files/' + i; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    a.title = 'Open this file' + (size(x.size) ? ' (' + size(x.size) + ')' : '');
+    return a;
   }
   function jumpTo(prefix) {
     var ev = state.data.events.filter(function (e) { return 'e_' + String(e.id).slice(0, 8) === prefix; })[0];
@@ -369,10 +393,13 @@
     var node = $('ev-' + ev.id);
     if (node) { node.scrollIntoView({ block: 'center' }); node.classList.add('flash'); }
   }
+  function c0() { return state.data.case || {}; }
   function renderHistory() {
     var d = state.data, nav = clear($('filters')), box = clear($('timeline'));
     VIEWS.forEach(function (v) {
-      var n = v[0] === 'summary' ? '' : ' (' + (v[0] === 'all' ? d.events.length : d.events.filter(function (e) { return kind(e) === v[0]; }).length) + ')';
+      var nFiles = d.events.reduce(function (t, e) { return t + ((e.attachments || []).length); }, 0);
+      if (v[0] === 'files' && !nFiles) return;
+      var n = v[0] === 'summary' ? '' : ' (' + (v[0] === 'all' ? d.events.length : v[0] === 'files' ? nFiles : d.events.filter(function (e) { return kind(e) === v[0]; }).length) + ')';
       var b = btn(v[1] + n, ' ', function () { state.view = v[0]; renderHistory(); });
       if (state.view === v[0]) b.setAttribute('aria-current', 'true');
       nav.appendChild(b);
@@ -381,12 +408,46 @@
       var b = brief(), lines = b ? (b.chronology || []).slice().reverse() : [];
       if (!b) { if (briefPending()) skeleton(box); else box.appendChild(el('p', 'muted', 'No summary yet. Open Everything to read the original messages.')); return; }
       if (!lines.length) { box.appendChild(el('p', 'muted', 'Nothing to summarise yet.')); return; }
-      lines.forEach(function (l) {
-        var row = el('div', 'line'), right = el('div');
-        add(right, el('div', null, l.text), btn('See original', 'linklike', function () { jumpTo(l.source); }));
+      var hasKey = lines.some(function (l) { return l.key; }) && lines.length > 5;
+      if (hasKey) {
+        var tog = el('div', 'row story-tools');
+        add(tog, btn(state.keyOnly ? 'Show every step' : 'Show key moments only', 'btn tiny', function () { state.keyOnly = !state.keyOnly; renderHistory(); }),
+          el('span', 'muted small', state.keyOnly ? 'Showing the turning points.' : lines.length + ' steps, newest first.'));
+        box.appendChild(tog);
+      }
+      var shown = hasKey && state.keyOnly ? lines.filter(function (l) { return l.key; }) : lines;
+      var many = d.tickets.length > 1;
+      shown.forEach(function (l, i) {
+        var row = el('div', 'line' + (l.key ? ' key' : '')), right = el('div'), meta = el('div', 'line-meta');
+        if (ACTOR[l.actor]) meta.appendChild(el('span', 'actor ' + l.actor, ACTOR[l.actor]));
+        if (many && l.ticket) meta.appendChild(el('span', 'check', 'Ticket ' + l.ticket));
+        meta.appendChild(btn('See original', 'linklike', function () { jumpTo(l.source); }));
+        add(right, el('div', 'line-text', l.text), meta);
         add(row, el('div', 'when', fmt(l.at)), right);
         box.appendChild(row);
+        // A quiet stretch is information too: show it instead of leaving the agent to work it out from the dates.
+        var next = shown[i + 1];
+        if (next && !state.keyOnly) {
+          var days = Math.floor((new Date(l.at) - new Date(next.at)) / 86400000);
+          if (days >= 3) box.appendChild(el('div', 'gap', days + ' days with nothing recorded'));
+        }
       });
+      if (c0().status !== 'closed' && lines[0]) {
+        var idle = Math.floor((Date.now() - new Date(lines[0].at)) / 86400000);
+        if (idle >= 3) box.insertBefore(el('div', 'gap now', idle + ' days since the last recorded step'), box.querySelector('.line'));
+      }
+      return;
+    }
+    if (state.view === 'files') {
+      d.events.forEach(function (e) {
+        (e.attachments || []).forEach(function (x, i) {
+          var row = el('div', 'doc'), left = el('div');
+          add(left, fileLink(e, x, i), el('div', 'note', [label(e), fmt(e.at), 'Ticket ' + e.ticket_id, size(x.size)].filter(Boolean).join(' · ')));
+          add(row, left);
+          box.appendChild(row);
+        });
+      });
+      box.appendChild(el('p', 'muted small', 'Files open from Freshdesk in a new tab. Each opening is recorded.'));
       return;
     }
     var find = (state.find || '').toLowerCase();
@@ -619,7 +680,7 @@
     clearTimeout(briefTimer);
     show($('list-view'), !state.caseId); show($('case-view'), !!state.caseId);
     show($('chat'), false); show($('chat-open'), !!state.caseId);
-    if (state.caseId) { state.view = 'summary'; state.lang = 'en'; state.find = ''; loadCase(state.caseId); window.scrollTo(0, 0); }
+    if (state.caseId) { state.view = 'summary'; state.lang = 'en'; state.find = ''; state.keyOnly = false; loadCase(state.caseId); window.scrollTo(0, 0); }
     else { loadSummary(); loadList(); }
   }
   window.addEventListener('hashchange', route);
