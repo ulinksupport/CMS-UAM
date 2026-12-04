@@ -9,76 +9,107 @@
 </head>
 <body>
   <div id="login" class="login" hidden>
-    <form id="login-form" class="card login-card">
-      <h1>Ulink Myanmar CMS</h1>
+    <div class="login-art" aria-hidden="true">
+      <div class="mark big">U</div>
+      <h1>Every case, in one place.</h1>
+      <p>Tickets, emails and notes in time order, with the latest update and the next step ready before you ask.</p>
+    </div>
+    <form id="login-form" class="login-card">
+      <h2>Ulink Myanmar CMS</h2>
       <p class="muted">Sign in with your Viber dashboard account.</p>
       <label>Email <input id="login-email" type="email" autocomplete="username" required></label>
       <label>Password <input id="login-password" type="password" autocomplete="current-password" required></label>
-      <button type="submit" class="primary">Sign in</button>
+      <button type="submit" class="btn primary wide">Sign in</button>
       <p id="login-error" class="error" role="alert"></p>
     </form>
   </div>
 
   <div id="app" hidden>
     <header class="top">
-      <div class="brand">Ulink Myanmar CMS</div>
+      <a class="brand" href="#"><span class="mark">U</span><span>Myanmar CMS</span></a>
+      <div class="search-wrap">
+        <input id="search" type="search" placeholder="Search claim no., ticket no., policy no., member name or phone" aria-label="Search cases">
+      </div>
       <select id="insurer" aria-label="Insurer"></select>
-      <input id="search" type="search" placeholder="Claim no., ticket no., policy no., member name or phone" aria-label="Search cases">
-      <div class="spacer"></div>
-      <span id="who" class="muted"></span>
-      <button id="logout" type="button">Sign out</button>
+      <div class="who"><span id="who-initials" class="avatar"></span><span id="who" class="who-name"></span></div>
+      <button id="logout" type="button" class="btn ghost">Sign out</button>
     </header>
 
     <main>
       <section id="list-view">
+        <div class="page-head">
+          <div>
+            <h1 id="list-title">Cases</h1>
+            <p id="sync" class="muted small"></p>
+          </div>
+        </div>
         <div id="kpis" class="kpis"></div>
         <nav id="tabs" class="tabs" aria-label="Case lists"></nav>
-        <div class="card table-wrap">
+        <div class="panel table-wrap">
           <table>
             <thead>
-              <tr><th>Case</th><th>Member</th><th>Insurer</th><th>Type</th><th>Status</th><th>Tickets</th><th>Flags</th><th>Last activity</th></tr>
+              <tr><th>Case</th><th>Member</th><th>Insurer</th><th>Stage</th><th>Flags</th><th class="num">Tickets</th><th>Last activity</th></tr>
             </thead>
             <tbody id="rows"></tbody>
           </table>
-          <p id="empty" class="muted pad" hidden>No cases in this list.</p>
+          <p id="empty" class="empty" hidden>No cases in this list.</p>
         </div>
         <div class="pager">
-          <button id="prev" type="button">Previous</button>
           <span id="page-info" class="muted"></span>
-          <button id="next" type="button">Next</button>
+          <button id="prev" type="button" class="btn">Previous</button>
+          <button id="next" type="button" class="btn">Next</button>
         </div>
-        <p id="sync" class="muted small"></p>
       </section>
 
       <section id="case-view" hidden>
-        <button id="back" type="button">&larr; Back to list</button>
-        <div id="case-head" class="card pad"></div>
-        <div class="columns">
-          <div class="col-main">
-            <div class="card pad">
-              <div class="row-between">
-                <h2>Timeline</h2>
-                <nav id="filters" class="tabs small-tabs" aria-label="Timeline filter"></nav>
+        <button id="back" type="button" class="btn ghost back">&larr; All cases</button>
+        <div id="case-head" class="hero"></div>
+        <div class="grid">
+          <div class="col">
+            <div id="member-card" class="panel accent"></div>
+            <div id="brief-card" class="panel"></div>
+            <div class="panel">
+              <div class="panel-head">
+                <h2>Case history</h2>
+                <nav id="filters" class="tabs small-tabs" aria-label="History view"></nav>
               </div>
               <div id="timeline"></div>
             </div>
           </div>
-          <aside class="col-side">
-            <div class="card pad">
+          <aside class="col side">
+            <div id="steps-card" class="panel"></div>
+            <div id="docs-card" class="panel"></div>
+            <div id="reply-card" class="panel"></div>
+            <div class="panel">
               <h2>Tickets in this case</h2>
               <div id="tickets"></div>
               <form id="link-form" class="link-form">
                 <label for="link-ticket">Add a ticket to this case</label>
                 <div class="inline">
                   <input id="link-ticket" inputmode="numeric" pattern="[0-9]{4,10}" placeholder="Freshdesk ticket no." required>
-                  <button type="submit">Link</button>
+                  <button type="submit" class="btn">Link</button>
                 </div>
-                <p id="link-msg" class="small"></p>
               </form>
             </div>
-            <div class="card pad">
+            <div class="panel">
               <h2>Case record</h2>
               <dl id="record" class="record"></dl>
+            </div>
+            <div class="panel">
+              <h2>Team knowledge</h2>
+              <p class="muted small">Tell the assistant how this kind of case should be handled. A team leader approves it before it is used.</p>
+              <div id="knowledge"></div>
+              <form id="know-form" class="link-form">
+                <textarea id="know-body" rows="3" maxlength="2000" placeholder="For example: for this insurer, never ask for the NRC copy on outpatient claims." required></textarea>
+                <div class="inline">
+                  <select id="know-scope" aria-label="Applies to">
+                    <option value="case">This case only</option>
+                    <option value="client">This insurer</option>
+                    <option value="general">All cases</option>
+                  </select>
+                  <button type="submit" class="btn">Save</button>
+                </div>
+              </form>
             </div>
           </aside>
         </div>

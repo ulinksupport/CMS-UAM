@@ -89,4 +89,18 @@ test('api flow', async (t) => {
     assert.equal(JSON.parse(calls[1].body).p_ticket, 123456);
     assert.equal((await worker.fetch(req('/api/cases/3dd8479b-50e9-427e-885a-526590d34262', { headers: { cookie } }), env)).status, 404);
   });
+  await t.test('AI brief, steps and knowledge pass the agent and role through', async () => {
+    calls = [];
+    const id = '3dd8479b-50e9-427e-885a-526590d34262';
+    await worker.fetch(post(`/api/cases/${id}/brief`, {}, { cookie }), env);
+    await worker.fetch(post(`/api/cases/${id}/steps`, { key: 'call_member', text: 'Call', resolution: 'weird' }, { cookie }), env);
+    await worker.fetch(post(`/api/cases/${id}/knowledge`, { scope: 'everything', body: 'Always ask for the invoice first.' }, { cookie }), env);
+    await worker.fetch(post(`/api/knowledge/${id}/review`, { decision: 'approve' }, { cookie }), env);
+    assert.ok(calls[0].url.endsWith('/rpc/cms_api_request_brief'));
+    assert.equal(JSON.parse(calls[1].body).p_resolution, 'resolved');
+    assert.equal(JSON.parse(calls[2].body).p_scope, 'case');
+    assert.equal(JSON.parse(calls[2].body).p_role, 'agent');
+    assert.equal(JSON.parse(calls[3].body).p_role, 'agent');
+    assert.equal((await worker.fetch(post('/api/cases/nope/brief', {}, { cookie }), env)).status, 400);
+  });
 });

@@ -143,6 +143,34 @@ export default {
         return json(data);
       }
 
+      m = path.match(/^\/api\/cases\/([^/]+)\/(brief|steps|knowledge)$/);
+      if (m) {
+        if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
+        if (m[2] === 'knowledge' && request.method === 'GET') return json(await rpc(env, 'cms_api_knowledge', { p_case: m[1] }));
+        if (request.method !== 'POST') return json({ error: 'not_found' }, 404);
+        const body = await request.json().catch(() => ({}));
+        if (m[2] === 'brief') return json(await rpc(env, 'cms_api_request_brief', { p_case: m[1], p_actor: actor }));
+        if (m[2] === 'steps') {
+          return json(await rpc(env, 'cms_api_resolve_step', {
+            p_case: m[1], p_key: String(body.key || '').slice(0, 120), p_text: String(body.text || '').slice(0, 500),
+            p_resolution: body.resolution === 'not_required' ? 'not_required' : 'resolved', p_actor: actor,
+          }));
+        }
+        return json(await rpc(env, 'cms_api_knowledge_add', {
+          p_scope: ['general', 'client', 'case'].includes(body.scope) ? body.scope : 'case',
+          p_case: m[1], p_body: String(body.body || '').slice(0, 2000), p_actor: actor, p_role: session.role,
+        }));
+      }
+
+      m = path.match(/^\/api\/knowledge\/([^/]+)\/review$/);
+      if (m && request.method === 'POST') {
+        if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
+        const body = await request.json().catch(() => ({}));
+        return json(await rpc(env, 'cms_api_knowledge_review', {
+          p_id: m[1], p_decision: body.decision === 'retire' ? 'retire' : 'approve', p_actor: actor, p_role: session.role,
+        }));
+      }
+
       m = path.match(/^\/api\/cases\/([^/]+)\/link$/);
       if (m && request.method === 'POST') {
         const body = await request.json().catch(() => ({}));
