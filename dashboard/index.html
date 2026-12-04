@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Ulink Myanmar CMS</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form id="login-form" class="card login-card">
+      <h1>Ulink Myanmar CMS</h1>
+      <p class="muted">Sign in with your Viber dashboard account.</p>
+      <label>Email <input id="login-email" type="email" autocomplete="username" required></label>
+      <label>Password <input id="login-password" type="password" autocomplete="current-password" required></label>
+      <button type="submit" class="primary">Sign in</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </div>
+
+  <div id="app" hidden>
+    <header class="top">
+      <div class="brand">Ulink Myanmar CMS</div>
+      <select id="insurer" aria-label="Insurer"></select>
+      <input id="search" type="search" placeholder="Claim no., ticket no., policy no., member name or phone" aria-label="Search cases">
+      <div class="spacer"></div>
+      <span id="who" class="muted"></span>
+      <button id="logout" type="button">Sign out</button>
+    </header>
+
+    <main>
+      <section id="list-view">
+        <div id="kpis" class="kpis"></div>
+        <nav id="tabs" class="tabs" aria-label="Case lists"></nav>
+        <div class="card table-wrap">
+          <table>
+            <thead>
+              <tr><th>Case</th><th>Member</th><th>Insurer</th><th>Type</th><th>Status</th><th>Tickets</th><th>Flags</th><th>Last activity</th></tr>
+            </thead>
+            <tbody id="rows"></tbody>
+          </table>
+          <p id="empty" class="muted pad" hidden>No cases in this list.</p>
+        </div>
+        <div class="pager">
+          <button id="prev" type="button">Previous</button>
+          <span id="page-info" class="muted"></span>
+          <button id="next" type="button">Next</button>
+        </div>
+        <p id="sync" class="muted small"></p>
+      </section>
+
+      <section id="case-view" hidden>
+        <button id="back" type="button">&larr; Back to list</button>
+        <div id="case-head" class="card pad"></div>
+        <div class="columns">
+          <div class="col-main">
+            <div class="card pad">
+              <div class="row-between">
+                <h2>Timeline</h2>
+                <nav id="filters" class="tabs small-tabs" aria-label="Timeline filter"></nav>
+              </div>
+              <div id="timeline"></div>
+            </div>
+          </div>
+          <aside class="col-side">
+            <div class="card pad">
+              <h2>Tickets in this case</h2>
+              <div id="tickets"></div>
+              <form id="link-form" class="link-form">
+                <label for="link-ticket">Add a ticket to this case</label>
+                <div class="inline">
+                  <input id="link-ticket" inputmode="numeric" pattern="[0-9]{4,10}" placeholder="Freshdesk ticket no." required>
+                  <button type="submit">Link</button>
+                </div>
+                <p id="link-msg" class="small"></p>
+              </form>
+            </div>
+            <div class="card pad">
+              <h2>Case record</h2>
+              <dl id="record" class="record"></dl>
+            </div>
+          </aside>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <div id="toast" class="toast" role="status" hidden></div>
+  <script src="app.js"></script>
+</body>
+</html>

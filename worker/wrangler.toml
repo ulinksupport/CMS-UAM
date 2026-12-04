@@ -1,0 +1,18 @@
+# Myanmar CMS API Worker. Deploy with:  npx wrangler deploy -c worker/wrangler.toml
+name = "mm-cms"
+main = "src/index.js"
+compatibility_date = "2026-11-01"
+
+[vars]
+# The dashboard's short production address on Vercel. Replace before the first deploy.
+ALLOWED_ORIGIN = "https://REPLACE-WITH-VERCEL-DOMAIN.vercel.app"
+SUPABASE_URL = "https://fzjzzwiauigrvlrevczd.supabase.co"
+
+# Secrets, set with `npx wrangler secret put NAME -c worker/wrangler.toml` (never written in this file):
+#   SUPABASE_SERVICE_KEY   service role key of MyanmarDB
+#   SESSION_SECRET         openssl rand -hex 32
+
+[[ratelimits]]
+name = "LOGIN_LIMITER"
+namespace_id = "2001"
+simple = { limit = 10, period = 60 }
