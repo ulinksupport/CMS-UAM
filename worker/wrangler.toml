@@ -5,7 +5,7 @@ compatibility_date = "2026-11-01"
 
 [vars]
 # The dashboard's short production address on Vercel. Replace before the first deploy.
-ALLOWED_ORIGIN = "https://REPLACE-WITH-VERCEL-DOMAIN.vercel.app"
+ALLOWED_ORIGIN = "https://cms-uam-dashboard.vercel.app"
 SUPABASE_URL = "https://fzjzzwiauigrvlrevczd.supabase.co"
 
 # Secrets, set with `npx wrangler secret put NAME -c worker/wrangler.toml` (never written in this file):
