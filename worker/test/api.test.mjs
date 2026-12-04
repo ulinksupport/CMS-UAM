@@ -6,6 +6,7 @@ import { hashPassword } from '../src/lib.js';
 const env = { SUPABASE_URL: 'https://db.example', SUPABASE_SERVICE_KEY: 'k', SESSION_SECRET: 's3cret', ALLOWED_ORIGIN: 'https://cms.example' };
 let calls = [];
 let agent;
+let chatStart = { ok: true, model: 'm', messages: [{ role: 'user', content: 'q' }] };
 
 function mockDb() {
   globalThis.fetch = async (url, init = {}) => {
@@ -15,6 +16,16 @@ function mockDb() {
     if (u.includes('/agents?id=')) return new Response(null, { status: 204 });
     if (u.endsWith('/rpc/cms_api_cases')) return new Response(JSON.stringify({ total: 0, rows: [] }), { status: 200 });
     if (u.endsWith('/rpc/cms_api_case')) return new Response(JSON.stringify({ case: null }), { status: 200 });
+    if (u.endsWith('/rpc/cms_api_chat_start')) return new Response(JSON.stringify(chatStart), { status: 200 });
+    if (u.endsWith('/rpc/cms_ai_job')) return new Response(JSON.stringify({ case_id: 'c', fingerprint: 'fp', model: 'm', messages: [{ role: 'user', content: 'x' }] }), { status: 200 });
+    if (u.startsWith('https://api.openai.com/')) {
+      const sent = JSON.parse(init.body);
+      if (sent.stream) {
+        const sse = ['data: {"choices":[{"delta":{"content":"The claim "}}]}', '', 'data: {"choices":[{"delta":{"content":"is in assessment."}}]}', '', 'data: [DONE]', ''].join('\n');
+        return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } });
+      }
+      return new Response(JSON.stringify({ model: 'm', choices: [{ message: { content: '{"chronology":[]}' } }], usage: { prompt_tokens: 1, completion_tokens: 1 } }), { status: 200 });
+    }
     if (u.includes('/rpc/')) return new Response(JSON.stringify({ ok: true }), { status: 200 });
     return new Response('{}', { status: 500 });
   };
@@ -102,5 +113,55 @@ test('api flow', async (t) => {
     assert.equal(JSON.parse(calls[2].body).p_role, 'agent');
     assert.equal(JSON.parse(calls[3].body).p_role, 'agent');
     assert.equal((await worker.fetch(post('/api/cases/nope/brief', {}, { cookie }), env)).status, 400);
+  });
+
+  await t.test('link suggestions and full messages', async () => {
+    calls = [];
+    const id = '3dd8479b-50e9-427e-885a-526590d34262';
+    await worker.fetch(post(`/api/suggestions/${id}/accept`, {}, { cookie }), env);
+    await worker.fetch(post(`/api/suggestions/${id}/reject`, {}, { cookie }), env);
+    assert.equal(JSON.parse(calls[0].body).p_decision, 'accept');
+    assert.equal(JSON.parse(calls[1].body).p_decision, 'reject');
+    assert.equal(JSON.parse(calls[1].body).p_actor, 'agent@example.com');
+    assert.equal((await worker.fetch(post('/api/suggestions/x/accept', {}, { cookie }), env)).status, 400);
+    assert.equal((await worker.fetch(post(`/api/suggestions/${id}/delete`, {}, { cookie }), env)).status, 404);
+    assert.equal((await worker.fetch(req(`/api/events/${id}`, { headers: { cookie } }), env)).status, 200);
+    assert.equal((await worker.fetch(req(`/api/events/${id}`), env)).status, 401);
+  });
+
+  await t.test('chat streams the answer, saves it, and is off without a key', async () => {
+    const id = '3dd8479b-50e9-427e-885a-526590d34262';
+    calls = [];
+    const off = await worker.fetch(post(`/api/cases/${id}/chat`, { question: 'Where is this claim?' }, { cookie }), env);
+    assert.equal((await off.json()).ok, false);
+    assert.equal(calls.length, 0);
+
+    const pending = [];
+    const ctx = { waitUntil: (p) => pending.push(p) };
+    const on = { ...env, OPENAI_API_KEY: 'sk-test' };
+    const res = await worker.fetch(post(`/api/cases/${id}/chat`, { question: 'Where is this claim?' }, { cookie }), on, ctx);
+    assert.equal(await res.text(), 'The claim is in assessment.');
+    await Promise.all(pending);
+    const saved = calls.find((c) => c.url.endsWith('/rpc/cms_api_chat_save'));
+    assert.equal(JSON.parse(saved.body).p_answer, 'The claim is in assessment.');
+    assert.equal(JSON.parse(calls[0].body).p_actor, 'agent@example.com');
+
+    chatStart = { ok: false, error: 'Too many questions in a minute. Wait a moment and ask again.' };
+    calls = [];
+    const limited = await worker.fetch(post(`/api/cases/${id}/chat`, { question: 'again' }, { cookie }), on, ctx);
+    assert.equal((await limited.json()).ok, false);
+    assert.ok(!calls.some((c) => c.url.startsWith('https://api.openai.com/')));
+    chatStart = { ok: true, model: 'm', messages: [] };
+  });
+
+  await t.test('with a key, a brief is written straight away', async () => {
+    const id = '3dd8479b-50e9-427e-885a-526590d34262';
+    calls = [];
+    const pending = [];
+    const res = await worker.fetch(post(`/api/cases/${id}/brief`, {}, { cookie }), { ...env, OPENAI_API_KEY: 'sk-test' }, { waitUntil: (p) => pending.push(p) });
+    assert.equal((await res.json()).mode, 'now');
+    await Promise.all(pending);
+    const saved = calls.find((c) => c.url.endsWith('/rpc/cms_ai_save'));
+    assert.equal(JSON.parse(saved.body).p_fingerprint, 'fp');
   });
 });

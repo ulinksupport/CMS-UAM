@@ -154,3 +154,48 @@ tbody tr:last-child td { border-bottom: 0; }
 .record { display: grid; grid-template-columns: auto 1fr; gap: 6px 14px; margin: 0; } .record dt { color: var(--muted); } .record dd { margin: 0; overflow-wrap: anywhere; font-weight: 600; }
 .know { border-left: 3px solid var(--violet); padding: 6px 10px; margin: 8px 0; background: #faf9fe; border-radius: 0 8px 8px 0; }
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: var(--navy); color: #fff; padding: 10px 16px; border-radius: 10px; z-index: 10; box-shadow: var(--shadow); }
+
+/* list: latest update and compact cells */
+.member-cell small, .case-cell small { display: block; color: var(--muted); font-size: 12px; }
+.latest { color: var(--ink-2); font-size: 13px; max-width: 46ch; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.latest.none { color: var(--muted); font-style: italic; }
+.page-head .tabs { margin: 0; }
+.kpis { grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); }
+@media (max-width: 720px) { th:nth-child(4), td:nth-child(4) { display: none; } th, td { padding: 10px 12px; } }
+
+/* folding panels: less on screen until it is needed */
+.fold > summary { cursor: pointer; font-weight: 700; list-style: none; display: flex; justify-content: space-between; align-items: center; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary::after { content: "+"; color: var(--muted); font-weight: 700; font-size: 16px; }
+.fold[open] > summary::after { content: "\2212"; }
+.fold[open] > summary { margin-bottom: 10px; }
+
+/* link suggestions */
+.panel.accent-violet { border-left: 4px solid var(--violet); }
+.sugg { border: 1px solid var(--line); border-radius: 10px; padding: 10px 12px; margin-bottom: 8px; }
+.sugg strong { display: block; }
+.sugg ul { margin: 6px 0; padding-left: 18px; color: var(--ink-2); font-size: 12px; }
+.sugg .ai-line { font-size: 12px; background: var(--violet-soft); color: #3b2a80; border-radius: 8px; padding: 6px 8px; margin: 6px 0; }
+.check { display: inline-block; font-size: 11px; font-weight: 600; border-radius: 6px; padding: 1px 7px; margin: 0 4px 3px 0; background: #edf1f5; color: var(--ink-2); }
+.check.ok { background: var(--green-soft); color: var(--green); } .check.bad { background: var(--red-soft); color: var(--red); }
+.why-link { font-size: 12px; color: var(--ink-2); margin-top: 4px; }
+
+/* chat drawer */
+.fab { position: fixed; right: 20px; bottom: 20px; z-index: 6; border: 0; border-radius: 999px; padding: 11px 18px; background: var(--navy); color: #fff; font-weight: 700; cursor: pointer; box-shadow: 0 6px 22px rgba(12, 35, 64, .35); display: flex; gap: 8px; align-items: center; }
+.fab:hover { background: var(--navy-2); }
+.drawer { position: fixed; top: 0; right: 0; bottom: 0; width: min(440px, 100vw); background: var(--card); z-index: 8; box-shadow: -12px 0 40px rgba(12, 35, 64, .22); display: flex; flex-direction: column; }
+.drawer-head { display: flex; justify-content: space-between; gap: 10px; padding: 16px 18px 10px; border-bottom: 1px solid var(--line); }
+.drawer-head h2 { margin: 0 0 2px; font-size: 16px; } .drawer-head p { margin: 0; }
+.drawer-head .btn { font-size: 22px; line-height: 1; padding: 2px 10px; }
+.chat-log { flex: 1; overflow-y: auto; padding: 14px 18px; display: flex; flex-direction: column; gap: 10px; }
+.bubble { max-width: 92%; padding: 9px 12px; border-radius: 12px; white-space: pre-wrap; overflow-wrap: anywhere; }
+.bubble.user { align-self: flex-end; background: var(--navy); color: #fff; border-bottom-right-radius: 4px; }
+.bubble.assistant { align-self: flex-start; background: #f1f5f9; border-bottom-left-radius: 4px; }
+.bubble.assistant.wait::after { content: "\2026"; color: var(--muted); }
+.bubble-tools { align-self: flex-start; margin-top: -6px; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; padding: 0 18px 10px; }
+.chips button { border: 1px solid var(--line); background: #fff; border-radius: 999px; padding: 5px 11px; font-size: 12px; cursor: pointer; color: var(--ink-2); }
+.chips button:hover { border-color: var(--teal); background: var(--teal-soft); }
+.chat-form { display: flex; gap: 8px; padding: 10px 18px 16px; border-top: 1px solid var(--line); align-items: flex-end; }
+.chat-form textarea { flex: 1; resize: none; }
+@media print { .fab, .drawer, .top { display: none; } }

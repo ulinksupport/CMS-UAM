@@ -44,6 +44,76 @@ async function db(env, path, init = {}) {
 
 const rpc = (env, fn, args) => db(env, `rpc/${fn}`, { method: 'POST', body: JSON.stringify(args || {}) });
 
+const OPENAI = 'https://api.openai.com/v1/chat/completions';
+
+function openai(env, payload) {
+  return fetch(OPENAI, {
+    method: 'POST',
+    headers: { authorization: `Bearer ${env.OPENAI_API_KEY}`, 'content-type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+}
+
+// Writes the AI brief for one case straight away. The warmer workflow still picks the case up if this fails.
+async function writeBrief(env, caseId) {
+  const job = await rpc(env, 'cms_ai_job', { p_case: caseId });
+  if (!job || !job.messages) return;
+  const res = await openai(env, { model: job.model || 'gpt-4.1-mini', temperature: 0.2, response_format: { type: 'json_object' }, messages: job.messages });
+  if (!res.ok) { console.log('brief failed', res.status); return; }
+  const data = await res.json();
+  const content = data && data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : null;
+  await rpc(env, 'cms_ai_save', {
+    p_case: caseId, p_fingerprint: job.fingerprint, p_content: content, p_model: data.model || job.model || null,
+    p_in: data.usage ? data.usage.prompt_tokens : null, p_out: data.usage ? data.usage.completion_tokens : null,
+  });
+}
+
+// Answers a question about one case. The answer is streamed as plain text so the first words show within a second or two.
+async function chat(env, ctx, caseId, question, actor) {
+  if (!env.OPENAI_API_KEY) return json({ ok: false, error: 'The AI chat is not switched on yet.' });
+  const start = await rpc(env, 'cms_api_chat_start', { p_case: caseId, p_question: question, p_actor: actor });
+  if (!start || start.ok === false) return json(start || { ok: false, error: 'Could not start the chat.' });
+  const res = await openai(env, { model: start.model || 'gpt-4.1-mini', temperature: 0.2, stream: true, messages: start.messages });
+  if (!res.ok || !res.body) {
+    console.log('chat failed', res.status);
+    return json({ ok: false, error: 'The assistant could not answer just now. Try again in a moment.' });
+  }
+  const { readable, writable } = new TransformStream();
+  const writer = writable.getWriter();
+  const enc = new TextEncoder();
+  const dec = new TextDecoder();
+  const pump = (async () => {
+    let buf = '';
+    let answer = '';
+    try {
+      const reader = res.body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          const line = buf.slice(0, i).trim();
+          buf = buf.slice(i + 1);
+          if (!line.startsWith('data:')) continue;
+          const data = line.slice(5).trim();
+          if (!data || data === '[DONE]') continue;
+          let piece = null;
+          try { const d = JSON.parse(data); piece = d.choices && d.choices[0] && d.choices[0].delta ? d.choices[0].delta.content : null; } catch { piece = null; }
+          if (piece) { answer += piece; await writer.write(enc.encode(piece)); }
+        }
+      }
+    } catch (err) {
+      console.log('chat stream stopped', err && err.message);
+    } finally {
+      try { await writer.close(); } catch { /* the reader went away */ }
+      if (answer) await rpc(env, 'cms_api_chat_save', { p_case: caseId, p_answer: answer, p_actor: actor }).catch(() => {});
+    }
+  })();
+  if (ctx && ctx.waitUntil) ctx.waitUntil(pump);
+  return new Response(readable, { status: 200, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store, no-transform', 'x-accel-buffering': 'no' } });
+}
+
 async function login(request, env) {
   let body;
   try { body = await request.json(); } catch { return json({ error: 'bad_request' }, 400); }
@@ -95,7 +165,7 @@ function originAllowed(request, env) {
 }
 
 export default {
-  async fetch(request, env) {
+  async fetch(request, env, ctx) {
     const url = new URL(request.url);
     const path = url.pathname.replace(/\/+$/, '');
 
@@ -143,13 +213,40 @@ export default {
         return json(data);
       }
 
+      m = path.match(/^\/api\/events\/([^/]+)$/);
+      if (m && request.method === 'GET') {
+        if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
+        const ev = await rpc(env, 'cms_api_event', { p_id: m[1] });
+        return ev ? json(ev) : json({ error: 'not_found' }, 404);
+      }
+
+      m = path.match(/^\/api\/suggestions\/([^/]+)\/(accept|reject)$/);
+      if (m && request.method === 'POST') {
+        if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
+        return json(await rpc(env, 'cms_api_suggestion_decide', { p_id: m[1], p_decision: m[2], p_actor: actor }));
+      }
+
+      m = path.match(/^\/api\/cases\/([^/]+)\/chat$/);
+      if (m && request.method === 'POST') {
+        if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
+        const body = await request.json().catch(() => ({}));
+        return await chat(env, ctx, m[1], String(body.question || '').slice(0, 2000), actor);
+      }
+
       m = path.match(/^\/api\/cases\/([^/]+)\/(brief|steps|knowledge)$/);
       if (m) {
         if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
         if (m[2] === 'knowledge' && request.method === 'GET') return json(await rpc(env, 'cms_api_knowledge', { p_case: m[1] }));
         if (request.method !== 'POST') return json({ error: 'not_found' }, 404);
         const body = await request.json().catch(() => ({}));
-        if (m[2] === 'brief') return json(await rpc(env, 'cms_api_request_brief', { p_case: m[1], p_actor: actor }));
+        if (m[2] === 'brief') {
+          const queued = await rpc(env, 'cms_api_request_brief', { p_case: m[1], p_actor: actor });
+          if (queued && queued.ok && env.OPENAI_API_KEY && ctx && ctx.waitUntil) {
+            ctx.waitUntil(writeBrief(env, m[1]).catch((err) => console.log('brief failed', err && err.message)));
+            return json({ ok: true, mode: 'now' });
+          }
+          return json(queued);
+        }
         if (m[2] === 'steps') {
           return json(await rpc(env, 'cms_api_resolve_step', {
             p_case: m[1], p_key: String(body.key || '').slice(0, 120), p_text: String(body.text || '').slice(0, 500),

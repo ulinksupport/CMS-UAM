@@ -42,13 +42,13 @@
             <h1 id="list-title">Cases</h1>
             <p id="sync" class="muted small"></p>
           </div>
+          <nav id="tabs" class="tabs small-tabs" aria-label="More lists"></nav>
         </div>
         <div id="kpis" class="kpis"></div>
-        <nav id="tabs" class="tabs" aria-label="Case lists"></nav>
         <div class="panel table-wrap">
           <table>
             <thead>
-              <tr><th>Case</th><th>Member</th><th>Insurer</th><th>Stage</th><th>Flags</th><th class="num">Tickets</th><th>Last activity</th></tr>
+              <tr><th>Case</th><th>Member</th><th>Stage</th><th>Latest update</th><th>Flags</th><th>Updated</th></tr>
             </thead>
             <tbody id="rows"></tbody>
           </table>
@@ -77,9 +77,10 @@
             </div>
           </div>
           <aside class="col side">
+            <div id="link-card" class="panel accent-violet" hidden></div>
             <div id="steps-card" class="panel"></div>
-            <div id="docs-card" class="panel"></div>
             <div id="reply-card" class="panel"></div>
+            <div id="docs-card" class="panel"></div>
             <div class="panel">
               <h2>Tickets in this case</h2>
               <div id="tickets"></div>
@@ -91,12 +92,12 @@
                 </div>
               </form>
             </div>
-            <div class="panel">
-              <h2>Case record</h2>
+            <details class="panel fold">
+              <summary>Case record</summary>
               <dl id="record" class="record"></dl>
-            </div>
-            <div class="panel">
-              <h2>Team knowledge</h2>
+            </details>
+            <details class="panel fold">
+              <summary>Team knowledge</summary>
               <p class="muted small">Tell the assistant how this kind of case should be handled. A team leader approves it before it is used.</p>
               <div id="knowledge"></div>
               <form id="know-form" class="link-form">
@@ -110,9 +111,22 @@
                   <button type="submit" class="btn">Save</button>
                 </div>
               </form>
-            </div>
+            </details>
           </aside>
         </div>
+        <button id="chat-open" type="button" class="fab"><span class="ai-tag">AI</span> Ask about this case</button>
+        <aside id="chat" class="drawer" aria-label="Ask about this case" hidden>
+          <div class="drawer-head">
+            <div><h2>Ask about this case</h2><p class="muted small">Answers come only from this case's tickets, emails and notes.</p></div>
+            <button id="chat-close" type="button" class="btn ghost" aria-label="Close">&times;</button>
+          </div>
+          <div id="chat-log" class="chat-log" aria-live="polite"></div>
+          <div id="chat-chips" class="chips"></div>
+          <form id="chat-form" class="chat-form">
+            <textarea id="chat-input" rows="2" maxlength="2000" placeholder="Ask in English or Burmese" required></textarea>
+            <button id="chat-send" type="submit" class="btn primary">Ask</button>
+          </form>
+        </aside>
       </section>
     </main>
   </div>
