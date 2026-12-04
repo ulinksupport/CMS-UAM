@@ -77,22 +77,26 @@ async function fileLink(env, where) {
     return all.find((a) => a.name === where.name && (where.size == null || a.size === where.size)) || all.find((a) => a.name === where.name) || null;
   };
   let found = null;
+  let seen = 0;
   if (String(where.source_id).startsWith('ticket:')) {
     const res = await fetch(`${base}/tickets/${where.ticket_id}`, { headers });
-    if (res.ok) found = pick((await res.json()).attachments);
+    if (!res.ok) return { problem: res.status };
+    const list = (await res.json()).attachments || [];
+    seen = list.length;
+    found = pick(list);
   } else {
     const conv = String(where.source_id).replace('conv:', '');
     for (let page = 1; page <= 5 && !found; page++) {
       const res = await fetch(`${base}/tickets/${where.ticket_id}/conversations?per_page=100&page=${page}`, { headers });
-      if (!res.ok) break;
+      if (!res.ok) return { problem: res.status };
       const list = await res.json();
       const hit = list.find((c) => String(c.id) === conv);
-      if (hit) { found = pick(hit.attachments); break; }
+      if (hit) { seen = (hit.attachments || []).length; found = pick(hit.attachments) || (hit.attachments || [])[where.index] || null; break; }
       if (list.length < 100) break;
     }
   }
   const url = found && found.attachment_url;
-  return url && /^https:\/\//.test(url) ? url : null;
+  return url && /^https:\/\//.test(url) ? { url } : { problem: seen ? 'no_match' : 'not_found' };
 }
 
 function page(text, status) {
@@ -258,9 +262,11 @@ export default {
         if (!env.FRESHDESK_API_KEY) return page('Opening files is not switched on yet. Open the ticket in Freshdesk to see this file.', 503);
         const where = await rpc(env, 'cms_api_event_file', { p_id: m[1], p_index: Number(m[2]), p_actor: actor });
         if (!where || !where.ok) return page('That file is no longer listed on this message.', 404);
-        const link = await fileLink(env, where);
-        if (!link) return page('Freshdesk did not return this file. It may have been removed. Open the ticket in Freshdesk to check.', 404);
-        return new Response(null, { status: 302, headers: { location: link, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+        const link = await fileLink(env, { ...where, index: Number(m[2]) });
+        if (link.problem === 401 || link.problem === 403) return page('Freshdesk refused the saved API key (answer ' + link.problem + '). The key needs to be set again for file opening to work.', 502);
+        if (link.problem === 429) return page('Freshdesk is busy right now. Try again in a minute.', 503);
+        if (!link.url) return page('Freshdesk did not return this file (' + link.problem + '). It may have been removed. Open the ticket in Freshdesk to check.', 404);
+        return new Response(null, { status: 302, headers: { location: link.url, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
       }
 
       m = path.match(/^\/api\/suggestions\/([^/]+)\/(accept|reject)$/);

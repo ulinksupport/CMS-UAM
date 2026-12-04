@@ -164,6 +164,7 @@
       if (r.attention === 'high' && r.status === 'open' && r.attention_reason) lt.appendChild(el('div', 'latest todo', r.attention_reason));
       else if (state.tab === 'close' && r.close_reason) lt.appendChild(el('div', 'latest', r.close_reason));
       else lt.appendChild(el('div', 'latest' + (r.latest ? '' : ' none'), r.latest || (r.status === 'open' ? 'Brief not written yet' : '')));
+      lt.title = (r.attention_reason ? r.attention_reason + '\n\n' : '') + (r.latest || '');
       add(tr, c, m, st, lt, flags(r), el('td', null, ago(r.last_activity_at)));
       function open() { location.hash = '#/case/' + r.id; }
       tr.addEventListener('click', open);
@@ -217,7 +218,7 @@
   // Freshdesk hands over message text with the line breaks flattened into runs of spaces (or padded with them).
   // Put the breaks back so a message reads the way it was written.
   function tidy(t) {
-    t = String(t || '').replace(/\r\n?/g, '\n').replace(/[\u00a0\u2007\u202f]/g, ' ').replace(/\u200b/g, '');
+    t = String(t || '').replace(/^\s*\*?CAUTION\*?:[^\n]{0,260}?(?:content is safe|is safe)\.?\s*/i, '').replace(/\r\n?/g, '\n').replace(/[\u00a0\u2007\u202f]/g, ' ').replace(/\u200b/g, '');
     if (t.indexOf('\n') < 0) t = t.replace(/ {6,}/g, '\n\n').replace(/ {2,5}/g, '\n');
     else t = t.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/[ \t]{2,}/g, ' ');
     return t.replace(/\n[_\-=]{6,}\s*(?=\n|$)/g, '').replace(/\n{3,}/g, '\n\n').trim();
