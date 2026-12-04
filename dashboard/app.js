@@ -6,7 +6,7 @@
   var PAGE = 50;
   // The five cards are the main filters. Closed and All sit to the side because they are used less.
   var TABS = [['closed', 'Closed'], ['all', 'All cases']];
-  var KPIS = [['open', 'Open cases'], ['needs_reply', 'Needs reply'], ['complaints', 'Open complaints'], ['unlinked', 'Links to check'], ['overdue', 'Overdue in Freshdesk']];
+  var KPIS = [['act', 'Act now'], ['open', 'Open cases'], ['needs_reply', 'Needs reply'], ['complaints', 'Open complaints'], ['unlinked', 'Links to check'], ['overdue', 'Overdue in Freshdesk']];
   var ASKS = ['What is the latest on this case?', 'What is still missing, and who are we waiting for?', 'Draft a short update for the member in Burmese', 'Summarise this case in five lines for a handover'];
   var VIEWS = [['summary', 'Story'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes'], ['files', 'Files']];
   var ACTOR = { member: 'Member', provider: 'Provider', insurer: 'Insurer', ulink: 'Ulink' };
@@ -127,11 +127,15 @@
       $('list-title').textContent = state.insurer ? name + ' cases' : 'All cases';
       var sync = s.sync || {};
       $('sync').textContent = 'Freshdesk synced ' + (ago(sync.last_run) || 'not yet') + '. ' +
-        (sync.waiting_for_detail ? sync.waiting_for_detail + ' tickets are still loading their emails.' : 'Every ticket has its emails loaded.');
+        (sync.waiting_for_detail ? sync.waiting_for_detail + ' tickets are still loading their emails.' : 'Every ticket has its emails loaded.') +
+        (sync.older && sync.older.done === false ? ' Older tickets are still being loaded (' + (sync.older.loaded || 0) + ' so far).' : '');
+      var titles = { act: 'Act now', needs_reply: 'Needs reply', complaints: 'Open complaints', unlinked: 'Links to check', overdue: 'Overdue in Freshdesk', closed: 'Closed cases', all: 'All cases', open: 'Open cases' };
+      $('list-title').textContent = (state.insurer ? name + ': ' : '') + (titles[state.tab] || 'Cases');
     });
   }
   function flags(r) {
     var td = el('td');
+    if (r.attention === 'high' && r.status === 'open') td.appendChild(el('span', 'pill red', 'Act now'));
     if (r.needs_reply) td.appendChild(el('span', 'pill amber', 'Needs reply'));
     if (r.overdue) td.appendChild(el('span', 'pill red', 'Overdue'));
     if (r.has_complaint) td.appendChild(el('span', 'pill red', 'Complaint'));
@@ -155,7 +159,9 @@
       var who = el('div'); add(who, el('span', null, r.member_name || 'Not recorded'), el('small', null, r.insurer || ''));
       var m = el('td'); add(m, add(el('div', 'member-cell'), el('span', 'avatar soft', initials(r.member_name)), who));
       var st = el('td'); st.appendChild(el('span', 'pill ' + (r.status === 'closed' ? 'green' : 'teal'), r.status_label || r.status));
-      var lt = el('td'); lt.appendChild(el('div', 'latest' + (r.latest ? '' : ' none'), r.latest || (r.status === 'open' ? 'Brief not written yet' : '')));
+      var lt = el('td');
+      if (r.attention === 'high' && r.status === 'open' && r.attention_reason) lt.appendChild(el('div', 'latest todo', r.attention_reason));
+      else lt.appendChild(el('div', 'latest' + (r.latest ? '' : ' none'), r.latest || (r.status === 'open' ? 'Brief not written yet' : '')));
       add(tr, c, m, st, lt, flags(r), el('td', null, ago(r.last_activity_at)));
       function open() { location.hash = '#/case/' + r.id; }
       tr.addEventListener('click', open);

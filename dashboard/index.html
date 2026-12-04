@@ -10,9 +10,16 @@
 <body>
   <div id="login" class="login" hidden>
     <div class="login-art" aria-hidden="true">
-      <div class="mark big">U</div>
-      <h1>Every case, in one place.</h1>
-      <p>Tickets, emails and notes in time order, with the latest update and the next step ready before you ask.</p>
+      <div class="login-brand"><span class="mark">U</span><span>Ulink Assist Myanmar</span></div>
+      <h1>Open a case.<br>Read one story.</h1>
+      <p>The claim, its complaint and its NOC ticket in one timeline, with what to tell the member and what to do next.</p>
+      <div class="peek">
+        <div class="peek-row todo">Act now: the complaint from 28 Nov has had no reply</div>
+        <div class="peek-row"><span class="actor member">Member</span>Sent the invoice. It has no clinic stamp.</div>
+        <div class="peek-gap">4 days with nothing recorded</div>
+        <div class="peek-row"><span class="actor ulink">Ulink</span>Asked for the claim amount as per the voucher.</div>
+        <div class="peek-row"><span class="actor member">Member</span>Submitted a reimbursement claim.</div>
+      </div>
     </div>
     <form id="login-form" class="login-card">
       <h2>Ulink Myanmar CMS</h2>
@@ -48,7 +55,7 @@
         <div class="panel table-wrap">
           <table>
             <thead>
-              <tr><th>Case</th><th>Member</th><th>Stage</th><th>Latest update</th><th>Flags</th><th>Updated</th></tr>
+              <tr><th>Case</th><th>Member</th><th>Stage</th><th>Latest update or what to do</th><th>Flags</th><th>Updated</th></tr>
             </thead>
             <tbody id="rows"></tbody>
           </table>

@@ -267,3 +267,46 @@ tbody tr:last-child td { border-bottom: 0; }
 .gap { text-align: center; font-size: 12px; color: var(--amber); background: var(--amber-soft); border-radius: 999px; padding: 2px 10px; margin: 6px auto; width: fit-content; }
 .gap.now { background: var(--red-soft); color: var(--red); }
 a.file { text-decoration: none; color: var(--blue); } a.file:hover { border-color: var(--blue); background: var(--blue-soft); }
+
+/* ---- breathing room: larger type, looser lines, more space between things ---- */
+body { font-size: 15px; line-height: 1.6; }
+h1 { font-size: 24px; } h2 { font-size: 15px; margin-bottom: 12px; } h3 { margin: 18px 0 8px; }
+p { margin: 0 0 10px; }
+.small { font-size: 12.5px; }
+main { max-width: 1380px; padding-top: 26px; }
+.panel { padding: 20px 22px; } .panel + .panel { margin-top: 18px; }
+.grid { gap: 18px; margin-top: 18px; }
+.panel-head { margin-bottom: 14px; }
+.kv { grid-template-columns: 120px 1fr; gap: 12px 18px; }
+.say { font-size: 17px; line-height: 1.65; margin: 8px 0 14px; }
+.line { padding: 14px 0; gap: 16px; } .line-text { line-height: 1.6; } .line-meta { margin-top: 6px; gap: 8px; }
+.step { padding: 14px 16px; margin-bottom: 10px; } .step .why { margin: 4px 0 10px; font-size: 13px; }
+.doc { padding: 12px 0; } .doc .note { font-size: 13px; margin-top: 2px; }
+.ticket, .sugg { padding: 14px 16px; margin-bottom: 10px; } .ticket-actions { margin-top: 12px; }
+.sugg ul { margin: 8px 0; font-size: 13px; } .sugg .ai-line { font-size: 13px; padding: 8px 10px; margin: 8px 0 10px; }
+.event { padding: 16px 18px; margin-bottom: 12px; } .event-text { line-height: 1.7; }
+.reply { padding: 14px 16px; line-height: 1.7; }
+th, td { padding: 15px 18px; } .latest { line-height: 1.5; font-size: 14px; }
+.latest.todo { color: var(--red); font-weight: 600; }
+.case-cell span, .member-cell small, .case-cell small { font-size: 13px; margin-top: 2px; }
+.kpis { gap: 14px; margin-bottom: 20px; } .kpi { padding: 16px 18px; } .kpi .l { margin-top: 2px; display: block; }
+.kpi.act { border-top-color: var(--red); } .kpi.act .n { color: var(--red); }
+.hero { padding: 24px 26px; } .hero .sub { margin-top: 6px; } .facts { gap: 12px 28px; margin-top: 18px; } .stages { margin-top: 20px; }
+.pill { padding: 3px 11px; } .btn.tiny { padding: 5px 11px; font-size: 13px; }
+.record { gap: 10px 18px; } .know { padding: 10px 12px; margin: 10px 0; }
+.bubble { padding: 11px 14px; line-height: 1.6; }
+
+/* ---- sign-in ---- */
+.login { grid-template-columns: 1.15fr 1fr; background: #fff; }
+.login-art { padding: 8vh 6vw; gap: 18px; background: radial-gradient(120% 90% at 0% 0%, #17406b 0%, var(--navy) 55%, #071729 100%); }
+.login-brand { display: flex; align-items: center; gap: 10px; font-weight: 700; letter-spacing: .01em; margin-bottom: 4vh; }
+.login-art h1 { font-size: 44px; line-height: 1.1; letter-spacing: -.02em; max-width: none; }
+.login-art p { font-size: 16px; max-width: 34em; }
+.peek { margin-top: 3vh; max-width: 440px; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .14); border-radius: 14px; padding: 14px 16px; display: grid; gap: 10px; transform: rotate(-1.2deg); }
+.peek-row { display: flex; gap: 10px; align-items: baseline; color: #e6eef8; font-size: 14px; }
+.peek-row.todo { color: #ffd0c9; font-weight: 600; border-bottom: 1px solid rgba(255, 255, 255, .12); padding-bottom: 10px; }
+.peek-gap { font-size: 12px; color: #ffd58a; padding-left: 4px; }
+.login-card { gap: 16px; width: min(380px, 86vw); } .login-card h2 { font-size: 24px; letter-spacing: -.01em; }
+.login-card input { padding: 11px 12px; }
+@media (max-width: 820px) { .login-art h1 { font-size: 30px; } .peek { display: none; } .login-brand { margin-bottom: 0; } }
+@media (max-width: 640px) { .panel { padding: 16px; } th, td { padding: 12px; } .hero { padding: 18px; } }
