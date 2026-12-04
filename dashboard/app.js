@@ -15,7 +15,7 @@
 
   var state = { tab: 'open', insurer: '', q: '', offset: 0, total: 0, caseId: null, data: null, view: 'summary', lang: 'en', me: null, briefTries: 0 };
   var listTimer = null, briefTimer = null, searchTimer = null;
-  var caseCache = {}, listCache = {}, asking = false;
+  var caseCache = {}, listCache = {}, asking = false, warmTimer = null, warmedKey = null;
 
   function $(id) { return document.getElementById(id); }
   function el(tag, cls, text) {
@@ -79,7 +79,7 @@
 
   // ---------- login ----------
   function showLogin() {
-    stopTimers();
+    stopTimers(); hint(false); caseCache = {}; listCache = {};
     show($('app'), false); show($('login'), true);
     $('login-email').focus();
   }
@@ -164,6 +164,11 @@
       tr.addEventListener('touchstart', function () { prefetch(r.id); }, { passive: true });
       body.appendChild(tr);
     });
+    // Warm up the first few cases quietly: these are the ones most likely to be opened next.
+    // Only when the list itself changes, not on the one-a-minute refresh, to stay well inside the free request allowance.
+    clearTimeout(warmTimer);
+    var wk = listKey();
+    if (wk !== warmedKey) warmTimer = setTimeout(function () { (data.rows || []).slice(0, 6).forEach(function (r, i) { setTimeout(function () { if (!state.caseId && !document.hidden) prefetch(r.id); }, i * 150); }); warmedKey = wk; }, 400);
     show($('empty'), !(data.rows || []).length);
     $('page-info').textContent = (state.total ? state.offset + 1 : 0) + ' to ' + Math.min(state.offset + PAGE, state.total) + ' of ' + state.total;
     $('prev').disabled = state.offset <= 0;
@@ -197,7 +202,24 @@
   function brief() { var c = state.data.chronology; return c && c.status !== 'requested' && c.overview ? c : null; }
   function guidance() { return state.data.guidance || {}; }
   function briefPending() { var c = state.data.chronology; return !c || c.status === 'requested' || (!c.overview && c.status !== 'failed'); }
-  function aiHead(title) { return add(el('div', 'panel-head'), el('h2', null, title), el('span', 'ai-tag', 'AI')); }
+  function aiHead(title) { return add(el('div', 'panel-head'), add(el('div', 'title'), el('h2', null, title), el('span', 'ai-tag', 'AI'))); }
+
+  // Freshdesk hands over message text with the line breaks flattened into runs of spaces (or padded with them).
+  // Put the breaks back so a message reads the way it was written.
+  function tidy(t) {
+    t = String(t || '').replace(/\r\n?/g, '\n').replace(/[\u00a0\u2007\u202f]/g, ' ').replace(/\u200b/g, '');
+    if (t.indexOf('\n') < 0) t = t.replace(/ {6,}/g, '\n\n').replace(/ {3,5}/g, '\n').replace(/ {2}/g, ' ');
+    else t = t.replace(/[ \t]+\n/g, '\n').replace(/\n[ \t]+/g, '\n').replace(/[ \t]{2,}/g, ' ');
+    return t.replace(/\n{3,}/g, '\n\n').trim();
+  }
+  // Where the new part of a message ends and the quoted earlier email or legal footer begins.
+  var QUOTE = [/\nOn [^\n]{5,140} wrote:/, /\n-{2,} ?Original Message ?-{2,}/i, /\nFrom:[^\n]*\n(?:Sent|Date|To):/i, /\n(?:UAM|Ulink) Claims ?:\s*\n/i,
+    /\nThis (?:message|e-?mail) \(?(?:including|and) any attachments?/i, /\n(?:Disclaimer|Confidentiality notice)\b/i];
+  function splitQuote(t) {
+    var cut = -1;
+    QUOTE.forEach(function (re) { var m = re.exec(t); if (m && m.index > 20 && (cut < 0 || m.index < cut)) cut = m.index; });
+    return cut < 0 ? [t, ''] : [t.slice(0, cut).trim(), t.slice(cut).trim()];
+  }
   function skeleton(box) { add(box, el('div', 'skeleton w80'), el('div', 'skeleton'), el('div', 'skeleton w60')); }
 
   function renderHero() {
@@ -301,24 +323,41 @@
     var item = el('div', 'event ' + (e.direction || ''));
     item.id = 'ev-' + e.id;
     add(item, add(el('div', 'event-head'), el('strong', null, label(e)), el('span', 'muted small', fmt(e.at)), el('span', 'pill grey', 'Ticket ' + e.ticket_id)));
-    if (e.title && e.type === 'ticket_created') item.appendChild(el('div', 'muted', e.title));
+    if (e.title && e.type === 'ticket_created') item.appendChild(el('div', 'event-title', e.title));
+    var wrap = el('div', 'event-body'), main = el('div', 'event-text'), rest = el('details', 'quoted'), restText = el('div', 'event-text');
+    add(rest, el('summary', null, 'Earlier message and footer'), restText);
+    add(wrap, main, rest);
+    function fill() {
+      var parts = splitQuote(tidy(e.body));
+      main.textContent = parts[0] + (e.long && !e.full && !parts[1] ? ' …' : '');
+      restText.textContent = parts[1] + (e.long && !e.full && parts[1] ? ' …' : '');
+      show(rest, !!parts[1]);
+      return parts[0];
+    }
     if (e.body) {
-      var body = el('p', 'event-body', e.body);
-      item.appendChild(body);
-      if (e.long || e.body.length > 420 || e.body.split('\n').length > 6) {
+      var first = fill();
+      item.appendChild(wrap);
+      var tall = first.length > 520 || first.split('\n').length > 8;
+      if (tall) wrap.classList.add('clamp');
+      function loadFull() {
+        if (!e.long || e.full) return;
+        e.full = true;
+        api('/events/' + e.id).then(function (full) { if (full && full.body) { e.body = full.body; fill(); } }).catch(function () { e.full = false; });
+      }
+      if (tall || (e.long && !splitQuote(tidy(e.body))[1])) {
         var more = btn('Show all', 'linklike', function () {
-          var open = body.classList.toggle('open');
-          more.textContent = open ? 'Show less' : 'Show all';
-          if (open && e.long && !e.full) {
-            api('/events/' + e.id).then(function (full) { if (full && full.body) { e.full = true; e.body = full.body; body.textContent = full.body; } }).catch(function () {});
-          }
+          var open = !wrap.classList.contains('clamp');
+          wrap.classList.toggle('clamp', open && tall);
+          more.textContent = open ? 'Show all' : 'Show less';
+          if (!open) loadFull();
         });
         item.appendChild(more);
       }
+      rest.addEventListener('toggle', function () { if (rest.open) loadFull(); });
     }
     if (e.attachments && e.attachments.length) {
-      var ul = el('ul', 'files');
-      e.attachments.forEach(function (a) { ul.appendChild(el('li', null, a.name || 'file')); });
+      var ul = el('div', 'files');
+      e.attachments.forEach(function (x) { ul.appendChild(el('span', 'file', x.name || 'file')); });
       item.appendChild(ul);
     }
     return item;
@@ -350,8 +389,14 @@
       });
       return;
     }
-    var list = d.events.filter(function (e) { return state.view === 'all' || kind(e) === state.view; });
-    if (!list.length) box.appendChild(el('p', 'muted', 'Nothing here yet.'));
+    var find = (state.find || '').toLowerCase();
+    var list = d.events.filter(function (e) { return (state.view === 'all' || kind(e) === state.view) && (!find || ((e.body || '') + ' ' + (e.title || '') + ' ' + e.ticket_id).toLowerCase().indexOf(find) >= 0); });
+    if (d.events.length > 6) {
+      var f = el('input', 'find'); f.type = 'search'; f.placeholder = 'Find a word in these messages'; f.value = state.find || ''; f.setAttribute('aria-label', 'Find in history');
+      f.addEventListener('input', function () { state.find = f.value.trim(); var pos = f.selectionStart; renderHistory(); var n = document.querySelector('#timeline .find'); if (n) { n.focus(); n.setSelectionRange(pos, pos); } });
+      box.appendChild(f);
+    }
+    if (!list.length) box.appendChild(el('p', 'muted', find ? 'No message contains that.' : 'Nothing here yet.'));
     list.forEach(function (e) { box.appendChild(eventNode(e)); });
   }
 
@@ -574,7 +619,7 @@
     clearTimeout(briefTimer);
     show($('list-view'), !state.caseId); show($('case-view'), !!state.caseId);
     show($('chat'), false); show($('chat-open'), !!state.caseId);
-    if (state.caseId) { state.view = 'summary'; state.lang = 'en'; loadCase(state.caseId); window.scrollTo(0, 0); }
+    if (state.caseId) { state.view = 'summary'; state.lang = 'en'; state.find = ''; loadCase(state.caseId); window.scrollTo(0, 0); }
     else { loadSummary(); loadList(); }
   }
   window.addEventListener('hashchange', route);
@@ -587,14 +632,19 @@
       loadSummary().catch(function () {}); loadList().catch(function () {});
     }, 60000);
   }
+  function hint(on) { try { if (on) sessionStorage.setItem('cms_in', '1'); else sessionStorage.removeItem('cms_in'); } catch (e) { /* storage can be blocked */ } }
+  function hinted() { try { return sessionStorage.getItem('cms_in') === '1'; } catch (e) { return false; } }
+  function enter() { show($('login'), false); show($('app'), true); renderTabs(); route(); startPolling(); }
   function start() {
+    // Signed in earlier in this tab: start loading the cases at once instead of waiting for the account check.
+    var early = hinted();
+    if (early) enter();
     api('/me').then(function (me) {
-      state.me = me;
+      state.me = me; hint(true);
       $('who').textContent = me.name || me.email;
       $('who-initials').textContent = initials(me.name || me.email);
-      show($('login'), false); show($('app'), true);
-      renderTabs(); route(); startPolling();
-    }).catch(function () { /* showLogin already ran on 401 */ });
+      if (!early) enter();
+    }).catch(function () { hint(false); /* showLogin already ran on 401 */ });
   }
   start();
 }());
