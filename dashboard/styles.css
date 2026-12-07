@@ -323,3 +323,5 @@ th, td { padding: 15px 18px; } .latest { line-height: 1.5; font-size: 14px; }
   th, td { padding: 13px 14px; }
 }
 @media (max-width: 720px) { th:nth-child(4), td:nth-child(4) { display: table-cell; } th:nth-child(2), td:nth-child(2) { display: none; } .case-cell span { max-width: 22ch; } }
+
+.kpi.turn { border-top-color: var(--amber); }

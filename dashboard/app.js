@@ -6,7 +6,7 @@
   var PAGE = 50;
   // The five cards are the main filters. Closed and All sit to the side because they are used less.
   var TABS = [['close', 'Ready to close'], ['closed', 'Closed'], ['all', 'All cases']];
-  var KPIS = [['act', 'Act now'], ['open', 'Open cases'], ['needs_reply', 'Needs reply'], ['complaints', 'Open complaints'], ['unlinked', 'Links to check'], ['overdue', 'Overdue in Freshdesk']];
+  var KPIS = [['act', 'Act now'], ['turn', 'Ulink\u2019s turn'], ['open', 'Open cases'], ['complaints', 'Open complaints'], ['unlinked', 'Links to check'], ['overdue', 'Overdue in Freshdesk']];
   var ASKS = ['What is the latest on this case?', 'What is still missing, and who are we waiting for?', 'Draft a short update for the member in Burmese', 'Summarise this case in five lines for a handover'];
   var VIEWS = [['summary', 'Story'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes'], ['files', 'Files']];
   var ACTOR = { member: 'Member', provider: 'Provider', insurer: 'Insurer', ulink: 'Ulink' };
@@ -128,15 +128,17 @@
       var sync = s.sync || {};
       $('sync').textContent = 'Freshdesk synced ' + (ago(sync.last_run) || 'not yet') + '. ' +
         (sync.waiting_for_detail ? sync.waiting_for_detail + ' tickets are still loading their emails.' : 'Every ticket has its emails loaded.') +
+        (sync.briefs_pending > 5 ? ' ' + sync.briefs_pending + ' case briefs are being rewritten.' : '') +
         (sync.older && sync.older.done === false ? ' Older tickets are still being loaded (' + (sync.older.loaded || 0) + ' so far).' : '');
-      var titles = { close: 'Ready to close', act: 'Act now', needs_reply: 'Needs reply', complaints: 'Open complaints', unlinked: 'Links to check', overdue: 'Overdue in Freshdesk', closed: 'Closed cases', all: 'All cases', open: 'Open cases' };
+      var titles = { turn: 'Ulink\u2019s turn: cases waiting on us', close: 'Ready to close', act: 'Act now: waiting on us and late', needs_reply: 'Needs reply', complaints: 'Open complaints', unlinked: 'Links to check', overdue: 'Overdue in Freshdesk', closed: 'Closed cases', all: 'All cases', open: 'Open cases' };
       $('list-title').textContent = (state.insurer ? name + ': ' : '') + (titles[state.tab] || 'Cases');
     });
   }
   function flags(r) {
     var td = el('td');
     if (r.attention === 'high' && r.status === 'open') td.appendChild(el('span', 'pill red', 'Act now'));
-    if (r.needs_reply) td.appendChild(el('span', 'pill amber', 'Needs reply'));
+    if (r.status === 'open' && WAITING[r.waiting_on] && r.waiting_on !== 'ulink' && r.waiting_on !== 'none') td.appendChild(el('span', 'pill grey', 'Waiting: ' + WAITING[r.waiting_on].replace('the ', '')));
+    else if (r.needs_reply && r.attention !== 'high') td.appendChild(el('span', 'pill amber', 'Our turn'));
     if (r.can_close) { var cc = el('span', 'pill green', 'Can close'); cc.title = r.close_reason || ''; td.appendChild(cc); }
     if (r.overdue) td.appendChild(el('span', 'pill red', 'Overdue'));
     if (r.has_complaint) td.appendChild(el('span', 'pill red', 'Complaint'));
@@ -512,6 +514,7 @@
     return String(s || '').replace(/Matched automatically: (Confirmed by the AI check|AI match[^:]*):/, function (m, a) { return /AI match/.test(a) ? a + ':' : 'AI match:'; })
       .replace(/\b(the )?candidate c\d\b/gi, 'this case').replace(/\bc\d\b(?= (share|is|has|for))/g, 'this case');
   }
+  function realName(n) { return /[A-Za-z\u1000-\u109F]{3}/.test(n || '') && !/^(claim|claims|ayas?|ulink|uam|admin|support|info|hr)\b/i.test(n) ? n : ''; }
   function checks(c) {
     var box = el('div');
     var mem = { match: ['ok', 'Member matches'], mismatch: ['bad', 'Member differs'] }[c.member];
@@ -530,8 +533,12 @@
   function suggestion(s, title, sub, acceptLabel, afterAccept, openCase) {
     var card = el('div', 'sugg');
     add(card, el('strong', null, title), el('div', 'muted small', sub));
-    var ul = el('ul');
-    (s.signals || []).slice(0, 3).forEach(function (x) { ul.appendChild(el('li', null, x)); });
+    var ul = el('ul'), seenSig = {};
+    (s.signals || []).forEach(function (x) {
+      var key = String(x).replace(/\s*\(.*$/, '');           // the same identifier found in several places is one piece of evidence
+      if (seenSig[key] || Object.keys(seenSig).length >= 3) return;
+      seenSig[key] = true; ul.appendChild(el('li', null, key));
+    });
     add(card, ul, checks(s.checks || {}), aiLine(s));
     var decide = function (what, msg, after) { return function () { act(api('/suggestions/' + s.id + '/' + what, { method: 'POST' }), msg, after); }; };
     add(card, add(el('div', 'row'),
@@ -548,7 +555,7 @@
     add(box, add(el('div', 'panel-head'), el('h2', null, 'Links to check'), el('span', 'pill violet', out.length + inn.length)));
     box.appendChild(el('p', 'muted small', 'Not certain enough to link automatically. Confirm or dismiss each one.'));
     out.forEach(function (s) {
-      box.appendChild(suggestion(s, 'Ticket ' + s.ticket_id + ' may belong to ' + (s.member_name || s.case_ref),
+      box.appendChild(suggestion(s, 'Ticket ' + s.ticket_id + ' may belong to ' + (realName(s.member_name) || (s.claim_id ? 'claim ' + s.claim_id : s.case_ref)),
         [s.claim_id ? 'Claim ' + s.claim_id : s.case_ref, s.ticket_type, s.status_label, 'opened ' + fmt(s.opened_at)].filter(Boolean).join(' · '),
         'Link to that case', function () { delete caseCache[state.caseId]; location.hash = '#/case/' + s.case_id; }, s.case_id));
     });
