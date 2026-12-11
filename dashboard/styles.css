@@ -375,3 +375,16 @@ tbody tr { animation: rise .22s ease both; }
   tbody tr, #case-view .hero, #case-view .panel, .drawer:not([hidden]), .toast:not([hidden]) { animation: none; }
   .kpi, .btn, .fab { transition: none; } .kpi:hover, .fab:hover { transform: none; }
 }
+
+/* ================= update 12: denser list, quick actions, quieter ticket cards ================= */
+th, td { padding: 10px 16px; }
+.latest { -webkit-line-clamp: 2; max-width: 64ch; }
+th:nth-child(4) { width: 38%; } th:nth-child(2) { width: 17%; } th:nth-child(1) { width: 17%; }
+.case-cell span { max-width: 26ch; }
+.member-cell .avatar { width: 30px; height: 30px; font-size: 11px; flex: none; }
+tr.ghost { cursor: default; animation: none; } tr.ghost:hover { background: transparent; } tr.ghost .skeleton { margin: 6px 0; }
+.hero-top { flex-wrap: wrap; } .hero-actions { margin-left: auto; display: flex; gap: 8px; }
+.btn.glass { background: rgba(255, 255, 255, .1); border: 1px solid rgba(255, 255, 255, .22); color: #fff; text-decoration: none; display: inline-flex; align-items: center; }
+.btn.glass:hover { background: rgba(255, 255, 255, .2); }
+.why-fold { margin-top: 6px; font-size: 12px; } .why-fold summary { cursor: pointer; color: var(--muted); } .why-fold summary:hover { color: var(--ink); }
+.ticket .small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }

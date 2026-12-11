@@ -168,7 +168,7 @@
   }
   function renderList(data) {
     state.total = data.total || 0;
-    var body = clear($('rows'));
+    var body = clear($('rows')); body.setAttribute('data-key', listKey());
     state.order = (data.rows || []).map(function (r) { return r.id; });
     (data.rows || []).forEach(function (r, n) {
       var tr = el('tr'); tr.tabIndex = 0; tr.style.animationDelay = Math.min(n, 12) * 18 + 'ms';
@@ -181,7 +181,7 @@
       var lt = el('td');
       if (r.status === 'open' && r.waiting_on === 'ulink' && r.attention_reason && r.attention !== 'low') lt.appendChild(el('div', 'latest todo ' + r.attention, r.attention_reason));
       else if (state.tab === 'close' && r.close_reason) lt.appendChild(el('div', 'latest', r.close_reason));
-      else lt.appendChild(el('div', 'latest' + (r.latest ? '' : ' none'), r.latest || (r.status === 'open' ? 'Brief not written yet' : '')));
+      else lt.appendChild(el('div', 'latest' + (r.latest ? '' : ' none'), r.latest || (r.status === 'open' ? 'Brief not written yet' : (r.subject || ''))));
       lt.title = (r.attention_reason ? r.attention_reason + '\n\n' : '') + (r.latest || '');
       add(tr, m, c, st, lt, wrote(r), flags(r));
       function open() { location.hash = '#/case/' + r.id; }
@@ -210,6 +210,10 @@
     if (state.q) qs += '&q=' + encodeURIComponent(state.q);
     var key = listKey();
     if (listCache[key]) renderList(listCache[key]);   // show what we had, then refresh it
+    else if (!$('rows').children.length || $('rows').getAttribute('data-key') !== key) {
+      var body = clear($('rows')); show($('empty'), false);
+      for (var i = 0; i < 8; i++) { var tr = el('tr', 'ghost'); for (var j = 0; j < 6; j++) tr.appendChild(add(el('td'), el('div', 'skeleton' + (j === 3 ? '' : ' w60')))); body.appendChild(tr); }
+    }
     return api('/cases' + qs).then(function (data) {
       listCache[key] = data;
       if (key === listKey() && !state.caseId) renderList(data);
@@ -265,6 +269,12 @@
     add(top, el('h1', null, shown), el('span', 'pill ' + (c.status === 'closed' ? 'green' : ''), main.status || (c.status === 'closed' ? 'Closed' : 'Open')));
     if (c.has_complaint) top.appendChild(el('span', 'pill red', 'Complaint'));
     if (main.overdue) top.appendChild(el('span', 'pill red', 'Overdue in Freshdesk'));
+    if (main.ticket_id) {
+      var quick = el('span', 'hero-actions');
+      quick.appendChild(btn('Copy ticket no.', 'btn tiny glass', function () { copy(String(main.ticket_id), 'Ticket ' + main.ticket_id + ' copied.'); }));
+      if (main.web_url && /^https:\/\/[a-z0-9-]+\.freshdesk\.com\//.test(main.web_url)) { var fd = el('a', 'btn tiny glass', 'Open in Freshdesk \u2197'); fd.href = main.web_url; fd.target = '_blank'; fd.rel = 'noopener noreferrer'; quick.appendChild(fd); }
+      top.appendChild(quick);
+    }
     head.appendChild(top);
     head.appendChild(el('div', 'sub', [c.insurer, c.claim_id ? 'Claim ' + c.claim_id : null, main.type, d.tickets.length + (d.tickets.length === 1 ? ' ticket' : ' tickets'), 'opened ' + fmt(c.opened_at)].filter(Boolean).join('  ·  ')));
     var ov = (brief() && brief().overview && brief().overview.overview) || {};
@@ -367,7 +377,11 @@
     add(box, aiHead('Draft reply'));
     if (r.subject) box.appendChild(el('strong', null, r.subject));
     box.appendChild(el('div', 'reply', r.body));
-    add(box, add(el('div', 'row'), btn('Copy reply', 'btn primary tiny', function () { copy(r.body, 'Reply copied. Paste it into Freshdesk and check it before sending.'); }), el('span', 'muted small', 'Sent from Freshdesk, not from here.')));
+    add(box, add(el('div', 'row'), btn('Copy reply', 'btn primary tiny', function () { copy(r.body, 'Reply copied. Paste it into Freshdesk and check it before sending.'); }), (function () {
+      var live = state.data.tickets.filter(function (t) { return !t.is_final && t.web_url && /^https:\/\/[a-z0-9-]+\.freshdesk\.com\//.test(t.web_url); }).pop();
+      if (!live) return el('span', 'muted small', 'Sent from Freshdesk, not from here.');
+      return btn('Copy and open ticket ' + live.ticket_id, 'btn tiny', function () { copy(r.body, 'Reply copied. Paste it into the Freshdesk reply box and check it before sending.'); window.open(live.web_url, '_blank', 'noopener'); });
+    }())));
   }
 
   function kind(e) { return e.type === 'note' ? 'notes' : 'email'; }
@@ -508,8 +522,12 @@
         : t.link_reason === 'own case' ? (lc.layer || (d.tickets.length > 1 ? 'First ticket of this case' : (t.role === 'primary' ? '' : 'Not linked to a claim yet')))
         : plain((lc.layer || 'Linked automatically') + ': ' + (t.link_reason || ''));
       add(card, top, el('div', 'small', t.subject || ''), el('div', 'muted small', 'Opened ' + fmt(t.created_at)));
-      if (why) card.appendChild(el('div', 'why-link', why));
-      if (lc.checks) card.appendChild(checks(lc.checks));
+      if (why || lc.checks) {
+        var det = el('details', 'why-fold'); det.appendChild(el('summary', null, t.link_reason === 'manual' ? 'Linked by a person' : (why && why.length < 40 ? why : 'Why it is in this case')));
+        if (why && why.length >= 40) det.appendChild(el('div', 'why-link', why));
+        if (lc.checks) det.appendChild(checks(lc.checks));
+        if (det.children.length > 1) card.appendChild(det); else card.appendChild(el('div', 'why-link', why));
+      }
       var actions = el('div', 'ticket-actions');
       if (t.web_url && /^https:\/\/[a-z0-9-]+\.freshdesk\.com\//.test(t.web_url)) {
         var a = el('a', null, 'Open in Freshdesk'); a.href = t.web_url; a.target = '_blank'; a.rel = 'noopener noreferrer';
@@ -646,7 +664,6 @@
   $('chat-close').addEventListener('click', function () { show($('chat'), false); show($('chat-open'), true); });
   $('chat-form').addEventListener('submit', function (ev) { ev.preventDefault(); var v = $('chat-input').value; $('chat-input').value = ''; ask(v); });
   $('chat-input').addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && !ev.shiftKey) { ev.preventDefault(); $('chat-form').requestSubmit(); } });
-  document.addEventListener('keydown', function (ev) { if (ev.key === 'Escape' && !$('chat').hidden) $('chat-close').click(); });
 
   function loadKnowledge() {
     return api('/cases/' + state.caseId + '/knowledge').then(function (items) {
@@ -735,7 +752,7 @@
     var t = ev.target, typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
     if (ev.metaKey || ev.ctrlKey || ev.altKey || $('app').hidden) return;
     if (ev.key === 'Escape') {
-      if (!$('chat').hidden) return;                       // the chat closes itself
+      if (!$('chat').hidden) { $('chat-close').click(); return; }   // first Esc closes the chat, the next one goes back
       if (typing) { t.blur(); return; }
       if (state.caseId) location.hash = '';
       return;
