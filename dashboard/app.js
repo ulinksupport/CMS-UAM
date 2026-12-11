@@ -5,7 +5,7 @@
 
   var PAGE = 50;
   // The five cards are the main filters. Closed and All sit to the side because they are used less.
-  var TABS = [['close', 'Ready to close'], ['closed', 'Closed'], ['all', 'All cases']];
+  var TABS = [['close', 'Ready to close'], ['stale', 'Quiet 60+ days'], ['closed', 'Closed'], ['all', 'All cases']];
   var KPIS = [['act', 'Act now'], ['turn', 'Ulink\u2019s turn'], ['open', 'Open cases'], ['complaints', 'Open complaints'], ['unlinked', 'Links to check'], ['overdue', 'Overdue in Freshdesk']];
   var ASKS = ['What is the latest on this case?', 'What is still missing, and who are we waiting for?', 'Draft a short update for the member in Burmese', 'Summarise this case in five lines for a handover'];
   var VIEWS = [['summary', 'Story'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes'], ['files', 'Files']];
@@ -144,7 +144,7 @@
         (sync.waiting_for_detail ? sync.waiting_for_detail + ' tickets are still loading their emails.' : 'Every ticket has its emails loaded.') +
         (sync.briefs_pending > 5 ? ' ' + sync.briefs_pending + ' case briefs are being rewritten.' : '') +
         (sync.older && sync.older.done === false ? ' Older tickets are still being loaded (' + (sync.older.loaded || 0) + ' so far).' : '');
-      var titles = { turn: 'Ulink\u2019s turn: cases waiting on us', close: 'Ready to close', act: 'Act now: waiting on us and late', needs_reply: 'Needs reply', complaints: 'Open complaints', unlinked: 'Links to check', overdue: 'Overdue in Freshdesk', closed: 'Closed cases', all: 'All cases', open: 'Open cases' };
+      var titles = { turn: 'Ulink\u2019s turn: cases waiting on us', close: 'Ready to close', stale: 'Open but quiet for 60 days or more', act: 'Act now: waiting on us and late', needs_reply: 'Needs reply', complaints: 'Open complaints', unlinked: 'Links to check', overdue: 'Overdue in Freshdesk', closed: 'Closed cases', all: 'All cases', open: 'Open cases' };
       $('list-title').textContent = (state.insurer ? name + ': ' : '') + (titles[state.tab] || 'Cases');
     });
   }
@@ -455,7 +455,19 @@
       nav.appendChild(b);
     });
     if (state.view === 'summary') {
-      var b = brief(), lines = b ? (b.chronology || []).slice().reverse() : [];
+      var b = brief(), lines = b ? (b.chronology || []).slice() : [];
+      if (b) {
+        // Every email must appear in the story. Any email the assistant folded into another step, or has not read yet, is added as its own plain line.
+        var seen = {};
+        lines.forEach(function (l) { seen[l.source] = true; });
+        d.events.forEach(function (e) {
+          var src = 'e_' + String(e.id).slice(0, 8);
+          if (e.type === 'note' || seen[src]) return;
+          var first = tidy(e.body || '').split('\n').filter(function (x) { return x.trim().length > 12 && !/^\[cid:/i.test(x.trim()) && !/^(dear|hi|hello|mingalar|good (morning|afternoon|evening))\b/i.test(x.trim()); })[0] || ((e.attachments || []).length ? 'picture or file only (' + e.attachments.length + ' attached)' : (e.title || ''));
+          lines.push({ at: e.at, source: src, ticket: e.ticket_id, actor: e.type === 'email_out' ? 'ulink' : null, text: label(e) + (first ? ': ' + first.trim().slice(0, 170) + (first.trim().length > 170 ? '\u2026' : '') : ''), raw: true });
+        });
+        lines.sort(function (x, y) { return new Date(y.at) - new Date(x.at); });
+      }
       if (!b) { if (briefPending()) skeleton(box); else box.appendChild(el('p', 'muted', 'No summary yet. Open Everything to read the original messages.')); return; }
       if (!lines.length) { box.appendChild(el('p', 'muted', 'Nothing to summarise yet.')); return; }
       var hasKey = lines.some(function (l) { return l.key; }) && lines.length > 5;
@@ -468,9 +480,10 @@
       var shown = hasKey && state.keyOnly ? lines.filter(function (l) { return l.key; }) : lines;
       var many = d.tickets.length > 1;
       shown.forEach(function (l, i) {
-        var row = el('div', 'line' + (l.key ? ' key' : '')), right = el('div'), meta = el('div', 'line-meta');
+        var row = el('div', 'line' + (l.key ? ' key' : '') + (l.raw ? ' raw' : '')), right = el('div'), meta = el('div', 'line-meta');
         if (ACTOR[l.actor]) meta.appendChild(el('span', 'actor ' + l.actor, ACTOR[l.actor]));
         if (many && l.ticket) meta.appendChild(el('span', 'check', 'Ticket ' + l.ticket));
+        if (l.raw) { var rw = el('span', 'check', 'Original wording'); rw.title = 'The assistant did not write a separate step for this email, so its opening line is shown as it was written.'; meta.appendChild(rw); }
         meta.appendChild(btn('See original', 'linklike', function () { jumpTo(l.source); }));
         add(right, el('div', 'line-text', l.text), meta);
         add(row, el('div', 'when', fmt(l.at)), right);

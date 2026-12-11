@@ -8,7 +8,7 @@ const COOKIE = 'cms_session';
 const SESSION_HOURS = 12;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
-const TABS = new Set(['all', 'act', 'turn', 'close', 'open', 'needs_reply', 'complaints', 'unlinked', 'overdue', 'closed']);
+const TABS = new Set(['all', 'act', 'turn', 'close', 'stale', 'open', 'needs_reply', 'complaints', 'unlinked', 'overdue', 'closed']);
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 function json(data, status = 200, extra = {}) {

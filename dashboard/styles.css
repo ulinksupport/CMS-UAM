@@ -388,3 +388,6 @@ tr.ghost { cursor: default; animation: none; } tr.ghost:hover { background: tran
 .btn.glass:hover { background: rgba(255, 255, 255, .2); }
 .why-fold { margin-top: 6px; font-size: 12px; } .why-fold summary { cursor: pointer; color: var(--muted); } .why-fold summary:hover { color: var(--ink); }
 .ticket .small { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+
+/* update 13 */
+.line.raw .line-text { color: var(--ink-2); font-style: italic; }
