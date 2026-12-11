@@ -391,3 +391,11 @@ tr.ghost { cursor: default; animation: none; } tr.ghost:hover { background: tran
 
 /* update 13 */
 .line.raw .line-text { color: var(--ink-2); font-style: italic; }
+
+/* update 14: reply from the CMS */
+.compose-meta { display: grid; grid-template-columns: auto 1fr; gap: 4px 12px; margin: 8px 0 10px; font-size: 13px; }
+.compose-meta dt { color: var(--muted); } .compose-meta dd { margin: 0; font-weight: 600; word-break: break-all; }
+#reply-card input[type=text], #reply-card select, #reply-card .compose-body { width: 100%; box-sizing: border-box; margin: 6px 0; padding: 9px 11px; border: 1px solid var(--line); border-radius: 8px; font: inherit; }
+#reply-card .compose-body { min-height: 180px; resize: vertical; line-height: 1.5; }
+#reply-card input[type=file] { margin: 6px 0; font-size: 13px; }
+.close-now { margin-left: 10px; }

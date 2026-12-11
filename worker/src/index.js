@@ -1,6 +1,7 @@
 // Myanmar CMS API. Sits between the dashboard and MyanmarDB.
 // It checks the agent's login, then calls the cms_api_* database functions with the service key.
-// It never talks to Freshdesk: the CMS is read-only towards Freshdesk, and replies are sent from Freshdesk itself.
+// Freshdesk: files are opened with read-only calls. Replies, status changes and test-ticket deletes go through
+// fdWrite() below, which is off unless the database setting write_settings allows the ticket, and logs every attempt.
 
 import { verifyPassword, signSession, readSession, parseCookies } from './lib.js';
 
@@ -97,6 +98,122 @@ async function fileLink(env, where) {
   }
   const url = found && found.attachment_url;
   return url && /^https:\/\//.test(url) ? { url } : { problem: seen ? 'no_match' : 'not_found' };
+}
+
+// ---------- writing to Freshdesk (reply, status, test-ticket delete) ----------
+const EMAIL = /^[^\s@<>"',;]{1,64}@[A-Za-z0-9.-]{1,190}\.[A-Za-z]{2,24}$/;
+const MAX_FILES = 5;
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
+async function fd(env, path, init = {}) {
+  const res = await fetch(`https://${env.FRESHDESK_DOMAIN || 'ulinkclaimsteam'}.freshdesk.com/api/v2${path}`, {
+    ...init,
+    headers: { authorization: 'Basic ' + btoa(`${env.FRESHDESK_API_KEY}:X`), ...(init.headers || {}) },
+  });
+  const text = await res.text();
+  let body = null;
+  try { body = text ? JSON.parse(text) : null; } catch { body = null; }
+  return { ok: res.ok, status: res.status, body };
+}
+const fdProblem = (r) => `Freshdesk answered ${r.status}` + (r.body && (r.body.description || r.body.message) ? `: ${String(r.body.description || r.body.message).slice(0, 200)}` : '');
+const html = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?/g, '\n').split('\n').map((l) => `<div>${l || '<br>'}</div>`).join('');
+
+// Who may write to this ticket, and from which mailbox a reply must go. The mailbox always comes from the ticket itself
+// in Freshdesk, never from the browser, so an AYA SOMPO ticket can only be answered from the AYA SOMPO mailbox.
+async function fdGate(env, ticket, session) {
+  if (!env.FRESHDESK_API_KEY) return { stop: json({ ok: false, error: 'Sending from the CMS is not switched on yet.' }) };
+  const check = await rpc(env, 'cms_api_write_check', { p_ticket: ticket, p_actor: session.email, p_role: session.role || '' });
+  if (!check || !check.allowed) return { stop: json({ ok: false, allowed: false, error: 'Sending from the CMS is not switched on for this ticket.' }) };
+  return { check };
+}
+async function fdTicket(env, ticket) {
+  const t = await fd(env, `/tickets/${ticket}?include=requester`);
+  if (!t.ok || !t.body) return { error: t.status === 404 ? 'Freshdesk has no ticket with that number.' : fdProblem(t) };
+  let from = null;
+  let fromName = null;
+  if (t.body.email_config_id) {
+    const c = await fd(env, `/email_configs/${t.body.email_config_id}`);
+    if (c.ok && c.body && EMAIL.test(c.body.reply_email || '')) { from = c.body.reply_email; fromName = c.body.name || null; }
+  }
+  const to = (t.body.requester && t.body.requester.email) || null;
+  return { ticket: t.body, from, fromName, to, cc: (t.body.cc_emails || []).filter((e) => EMAIL.test(e)) };
+}
+const fdLog = (env, ticket, actor, action, detail, ok, error) =>
+  rpc(env, 'cms_api_write_log', { p_ticket: ticket, p_actor: actor, p_action: action, p_detail: detail, p_ok: ok, p_error: error || null }).catch(() => null);
+
+async function fdCompose(env, ticket, session) {
+  const gate = await fdGate(env, ticket, session);
+  if (gate.stop) return gate.stop;
+  const info = await fdTicket(env, ticket);
+  if (info.error) return json({ ok: false, error: info.error });
+  return json({ ok: true, allowed: true, test: gate.check.test, to: info.to, cc: info.cc, from: info.from, from_name: info.fromName,
+    subject: info.ticket.subject, status: info.ticket.status, statuses: gate.check.statuses || [], closed_status: gate.check.closed_status });
+}
+
+async function fdSetStatus(env, ticket, status, session, check) {
+  const known = (check.statuses || []).some((x) => Number(x.code) === status) || status === Number(check.closed_status);
+  if (!Number.isInteger(status) || !known) return { ok: false, error: 'That status is not one this insurer uses.' };
+  const r = await fd(env, `/tickets/${ticket}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status }) });
+  await fdLog(env, ticket, session.email, 'status', { status, from_status: check.status_code }, r.ok, r.ok ? null : fdProblem(r));
+  return r.ok ? { ok: true, status } : { ok: false, error: fdProblem(r) };
+}
+
+async function fdReply(env, request, ticket, session) {
+  const gate = await fdGate(env, ticket, session);
+  if (gate.stop) return gate.stop;
+  let text = '';
+  let cc = [];
+  let status = null;
+  let files = [];
+  if ((request.headers.get('content-type') || '').includes('multipart/form-data')) {
+    const form = await request.formData();
+    text = String(form.get('body') || '');
+    cc = String(form.get('cc') || '').split(/[,;\s]+/).filter(Boolean);
+    status = form.get('status') ? Number(form.get('status')) : null;
+    files = form.getAll('files').filter((f) => f && typeof f === 'object' && 'size' in f && f.size > 0);
+  } else {
+    const b = await request.json().catch(() => ({}));
+    text = String(b.body || '');
+    cc = Array.isArray(b.cc) ? b.cc.map(String) : String(b.cc || '').split(/[,;\s]+/).filter(Boolean);
+    status = b.status == null || b.status === '' ? null : Number(b.status);
+  }
+  text = text.trim();
+  if (text.length < 2 || text.length > 20000) return json({ ok: false, error: 'Write the reply first (up to 20,000 characters).' }, 400);
+  if (cc.length > 10 || cc.some((e) => !EMAIL.test(e))) return json({ ok: false, error: 'One of the CC addresses is not a valid email address.' }, 400);
+  if (files.length > MAX_FILES || files.reduce((n, f) => n + f.size, 0) > MAX_FILE_BYTES) return json({ ok: false, error: 'Attach at most 5 files and 10 MB in total.' }, 400);
+
+  const info = await fdTicket(env, ticket);
+  if (info.error) return json({ ok: false, error: info.error });
+  if (!info.to) return json({ ok: false, error: 'This ticket has no requester email address in Freshdesk, so there is nobody to send to.' });
+  if (!info.from) return json({ ok: false, error: 'Freshdesk does not say which mailbox this ticket belongs to, so the reply was not sent. Send this one from Freshdesk.' });
+
+  let agentId = null;
+  if (gate.check.reply_agent_email) {
+    const a = await fd(env, `/agents?email=${encodeURIComponent(gate.check.reply_agent_email)}`);
+    if (a.ok && Array.isArray(a.body) && a.body[0] && a.body[0].id) agentId = a.body[0].id;
+  }
+  let init;
+  if (files.length) {
+    const out = new FormData();
+    out.append('body', html(text));
+    out.append('from_email', info.from);
+    if (agentId) out.append('user_id', String(agentId));
+    cc.forEach((e) => out.append('cc_emails[]', e));
+    files.forEach((f) => out.append('attachments[]', f, f.name || 'file'));
+    init = { method: 'POST', body: out };
+  } else {
+    const payload = { body: html(text), from_email: info.from, cc_emails: cc };
+    if (agentId) payload.user_id = agentId;
+    init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) };
+  }
+  const r = await fd(env, `/tickets/${ticket}/reply`, init);
+  const detail = { to: info.to, from: info.from, cc, chars: text.length, files: files.map((f) => ({ name: f.name, size: f.size })), as_agent: agentId,
+    conversation_id: r.body && r.body.id, sent_from: r.body && r.body.from_email, sent_to: r.body && (r.body.to_emails || r.body.replied_to) };
+  await fdLog(env, ticket, session.email, 'reply', detail, r.ok, r.ok ? null : fdProblem(r));
+  if (!r.ok) return json({ ok: false, error: `The reply was NOT sent. ${fdProblem(r)}` });
+  let statusResult = null;
+  if (status != null) statusResult = await fdSetStatus(env, ticket, status, session, gate.check);
+  return json({ ok: true, sent: { to: info.to, from: (r.body && r.body.from_email) || info.from, cc, files: files.length, conversation_id: r.body && r.body.id }, status: statusResult });
 }
 
 function page(text, status) {
@@ -224,7 +341,12 @@ export default {
       if (!session) return json({ error: 'unauthorized' }, 401);
       const actor = session.email;
 
-      if (path === '/api/me' && request.method === 'GET') return json({ name: session.name, role: session.role, email: session.email });
+      if (path === '/api/me' && request.method === 'GET') {
+        // "sending" tells the dashboard whether to offer replying and status changes from the CMS.
+        let sending = false;
+        if (env.FRESHDESK_API_KEY) sending = await rpc(env, 'cms_api_write_check', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => !!(c && c.enabled)).catch(() => false);
+        return json({ name: session.name, role: session.role, email: session.email, sending });
+      }
 
       if (path === '/api/summary' && request.method === 'GET') {
         return json(await rpc(env, 'cms_api_summary', { p_insurer: url.searchParams.get('insurer') || null }));
@@ -323,6 +445,41 @@ export default {
         const ticket = Number(body.ticket_id);
         if (!UUID.test(m[1]) || !Number.isSafeInteger(ticket) || ticket <= 0) return json({ error: 'bad_request' }, 400);
         return json(await rpc(env, 'cms_api_link', { p_case: m[1], p_ticket: ticket, p_actor: actor }));
+      }
+
+      if (path === '/api/fd/find' && request.method === 'GET') {
+        // Finds tickets by the sender's address, for example a test email, without anyone opening Freshdesk.
+        if (session.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        const email = (url.searchParams.get('email') || '').trim();
+        if (!EMAIL.test(email)) return json({ error: 'bad_request' }, 400);
+        if (!env.FRESHDESK_API_KEY) return json({ ok: false, error: 'The Freshdesk key is not set on the Worker.' });
+        const r = await fd(env, `/tickets?email=${encodeURIComponent(email)}&order_by=created_at&order_type=desc&per_page=10`);
+        if (!r.ok) return json({ ok: false, error: fdProblem(r) });
+        return json({ ok: true, tickets: (r.body || []).map((t) => ({ id: t.id, subject: t.subject, status: t.status, group_id: t.group_id, email_config_id: t.email_config_id, created_at: t.created_at })) });
+      }
+
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/compose$/);
+      if (m && request.method === 'GET') return await fdCompose(env, Number(m[1]), session);
+
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/reply$/);
+      if (m && request.method === 'POST') return await fdReply(env, request, Number(m[1]), session);
+
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/status$/);
+      if (m && request.method === 'POST') {
+        const gate = await fdGate(env, Number(m[1]), session);
+        if (gate.stop) return gate.stop;
+        const b = await request.json().catch(() => ({}));
+        return json(await fdSetStatus(env, Number(m[1]), Number(b.status), session, gate.check));
+      }
+
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/delete-test$/);
+      if (m && request.method === 'POST') {
+        const gate = await fdGate(env, Number(m[1]), session);
+        if (gate.stop) return gate.stop;
+        if (!gate.check.test || session.role !== 'admin') return json({ ok: false, error: 'Only a ticket listed as a test ticket can be deleted from here.' }, 403);
+        const r = await fd(env, `/tickets/${Number(m[1])}`, { method: 'DELETE' });
+        await fdLog(env, Number(m[1]), session.email, 'delete_test', {}, r.ok, r.ok ? null : fdProblem(r));
+        return json(r.ok ? { ok: true } : { ok: false, error: fdProblem(r) });
       }
 
       m = path.match(/^\/api\/tickets\/(\d{1,12})\/(unlink|handled)$/);

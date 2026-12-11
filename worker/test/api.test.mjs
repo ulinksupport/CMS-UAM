@@ -6,6 +6,7 @@ import { hashPassword } from '../src/lib.js';
 const env = { SUPABASE_URL: 'https://db.example', SUPABASE_SERVICE_KEY: 'k', SESSION_SECRET: 's3cret', ALLOWED_ORIGIN: 'https://cms.example' };
 let calls = [];
 let agent;
+let writeCheck = { allowed: false };
 let chatStart = { ok: true, model: 'm', messages: [{ role: 'user', content: 'q' }] };
 
 function mockDb() {
@@ -20,6 +21,13 @@ function mockDb() {
     if (u.includes('.freshdesk.com/api/v2/tickets/123456/conversations')) {
       return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [{ name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' }] }]), { status: 200 });
     }
+    if (u.endsWith('/rpc/cms_api_write_check')) return new Response(JSON.stringify(writeCheck), { status: 200 });
+    if (u.includes('.freshdesk.com/api/v2/tickets/555?include=requester')) return new Response(JSON.stringify({ id: 555, subject: 'Test', status: 2, email_config_id: 9, cc_emails: ['hr@example.com'], requester: { email: 'member@example.com' } }), { status: 200 });
+    if (u.includes('.freshdesk.com/api/v2/email_configs/9')) return new Response(JSON.stringify({ id: 9, name: 'Insurer', reply_email: 'insurer@example.com' }), { status: 200 });
+    if (u.includes('.freshdesk.com/api/v2/agents?email=')) return new Response(JSON.stringify([{ id: 42 }]), { status: 200 });
+    if (u.endsWith('.freshdesk.com/api/v2/tickets/555/reply')) return new Response(JSON.stringify({ id: 900, from_email: 'insurer@example.com', to_emails: ['member@example.com'] }), { status: 201 });
+    if (u.endsWith('.freshdesk.com/api/v2/tickets/555') && init.method === 'PUT') return new Response(JSON.stringify({ id: 555, status: 5 }), { status: 200 });
+    if (u.endsWith('.freshdesk.com/api/v2/tickets/555') && init.method === 'DELETE') return new Response(null, { status: 204 });
     if (u.endsWith('/rpc/cms_api_chat_start')) return new Response(JSON.stringify(chatStart), { status: 200 });
     if (u.endsWith('/rpc/cms_ai_job')) return new Response(JSON.stringify({ case_id: 'c', fingerprint: 'fp', model: 'm', messages: [{ role: 'user', content: 'x' }] }), { status: 200 });
     if (u.startsWith('https://api.openai.com/')) {
@@ -179,5 +187,45 @@ test('api flow', async (t) => {
     assert.equal(res.headers.get('location'), 'https://files.example/invoice.pdf?sig=1');
     assert.equal(JSON.parse(calls[0].body).p_actor, 'agent@example.com');
     assert.ok(calls.filter((c) => c.url.includes('freshdesk.com')).every((c) => c.method === 'GET'));
+  });
+
+  await t.test('writing to Freshdesk is refused unless the database allows the ticket', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    writeCheck = { allowed: false };
+    calls = [];
+    const no = await (await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there' }, { cookie }), on)).json();
+    assert.equal(no.ok, false);
+    assert.equal((await (await worker.fetch(post('/api/tickets/555/status', { status: 5 }, { cookie }), on)).json()).ok, false);
+    assert.ok(!calls.some((c) => c.url.includes('freshdesk.com')));
+    assert.equal((await (await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there' }, { cookie }), env)).json()).ok, false);
+  });
+
+  await t.test('a reply goes from the ticket own mailbox, then the status is set, and both are logged', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    writeCheck = { allowed: true, test: false, statuses: [{ code: 5, label: 'Closed' }, { code: 23, label: 'JD1-Pending Doc' }], closed_status: 5, status_code: 2, reply_agent_email: 'shared@example.com' };
+    const compose = await (await worker.fetch(req('/api/tickets/555/compose', { headers: { cookie } }), on)).json();
+    assert.equal(compose.from, 'insurer@example.com');
+    assert.equal(compose.to, 'member@example.com');
+    calls = [];
+    const res = await (await worker.fetch(post('/api/tickets/555/reply', { body: 'Line <one>\nLine two', cc: ['hr@example.com'], status: 5, from: 'evil@example.com' }, { cookie }), on)).json();
+    assert.equal(res.ok, true);
+    assert.equal(res.status.ok, true);
+    const sent = JSON.parse(calls.find((c) => c.url.endsWith('/tickets/555/reply')).body);
+    assert.equal(sent.from_email, 'insurer@example.com');
+    assert.equal(sent.user_id, 42);
+    assert.deepEqual(sent.cc_emails, ['hr@example.com']);
+    assert.ok(sent.body.includes('&lt;one&gt;') && !sent.body.includes('<one>'));
+    assert.equal(JSON.parse(calls.find((c) => c.method === 'PUT').body).status, 5);
+    assert.equal(calls.filter((c) => c.url.endsWith('/rpc/cms_api_write_log')).length, 2);
+    const bad = await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there', cc: ['not-an-address'] }, { cookie }), on);
+    assert.equal(bad.status, 400);
+    assert.equal((await (await worker.fetch(post('/api/tickets/555/status', { status: 77 }, { cookie }), on)).json()).ok, false);
+  });
+
+  await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    writeCheck = { allowed: true, test: false, statuses: [] };
+    assert.equal((await worker.fetch(post('/api/tickets/555/delete-test', {}, { cookie }), on)).status, 403);
+    assert.equal((await worker.fetch(req('/api/fd/find?email=someone@example.com', { headers: { cookie } }), on)).status, 403);
   });
 });

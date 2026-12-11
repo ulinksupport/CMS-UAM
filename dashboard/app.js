@@ -283,7 +283,11 @@
       head.appendChild(el('div', 'attention ' + att.level, (att.level === 'high' ? 'Act now: ' : 'To do: ') + att.reason));
     }
     var rc = ov.ready_to_close || {};
-    if (c.status !== 'closed' && rc.ready && rc.reason) head.appendChild(el('div', 'attention ok', 'Can be closed in Freshdesk: ' + rc.reason));
+    if (c.status !== 'closed' && rc.ready && rc.reason) {
+      var okLine = el('div', 'attention ok', 'Can be closed in Freshdesk: ' + rc.reason);
+      if (state.me && state.me.sending && main.ticket_id && !main.is_final) okLine.appendChild(btn('Close ticket ' + main.ticket_id + ' now', 'btn tiny glass close-now', function () { closeNow(main.ticket_id, this); }));
+      head.appendChild(okLine);
+    }
     var facts = (ov.key_facts || []).filter(function (f) { return f && f.label && f.value; }).slice(0, 6).map(function (f) { return [f.label, f.value]; });
     if (!facts.length) {
       var fl = main.fields || {};
@@ -369,15 +373,88 @@
     });
   }
 
+  // ---------- replying and changing status from the CMS (only when switched on) ----------
+  function liveTicket() {
+    var open = state.data.tickets.filter(function (t) { return !t.is_final; }).sort(function (a, b) { return new Date(b.updated_at) - new Date(a.updated_at); });
+    return open[0] || state.data.tickets[state.data.tickets.length - 1] || null;
+  }
+  function closeNow(ticket, button) {
+    if (button.getAttribute('data-sure') !== '1') { button.setAttribute('data-sure', '1'); button.textContent = 'Click again to close ticket ' + ticket + ' in Freshdesk'; return; }
+    button.disabled = true;
+    api('/tickets/' + ticket + '/compose').then(function (c) {
+      if (!c || !c.allowed) { toast((c && c.error) || 'Closing from the CMS is not switched on for this ticket.'); return; }
+      return api('/tickets/' + ticket + '/status', { method: 'POST', body: { status: c.closed_status } }).then(function (r) {
+        toast(r && r.ok ? 'Ticket ' + ticket + ' closed in Freshdesk. The case updates within a few minutes.' : ((r && r.error) || 'Freshdesk did not accept the change.'));
+      });
+    }).catch(function (e) { if (e.message !== 'signed out') toast('Could not reach Freshdesk. Nothing was changed.'); }).then(function () { button.disabled = false; button.removeAttribute('data-sure'); button.textContent = 'Close ticket ' + ticket + ' now'; });
+  }
+  function openComposer(draft) {
+    var t = liveTicket(), box = $('reply-card');
+    if (!t) return;
+    show(box, true); clear(box);
+    add(box, el('h2', null, 'Reply from the CMS'));
+    skeleton(box);
+    var caseId = state.caseId;
+    api('/tickets/' + t.ticket_id + '/compose').then(function (c) {
+      if (state.caseId !== caseId) return;
+      clear(box); add(box, el('h2', null, 'Reply on ticket ' + t.ticket_id));
+      if (!c || !c.allowed) { box.appendChild(el('p', 'muted', (c && c.error) || 'Sending from the CMS is not switched on for this ticket.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); return; }
+      if (!c.from || !c.to) { box.appendChild(el('p', 'muted', !c.to ? 'This ticket has no requester email address, so there is nobody to send to.' : 'Freshdesk does not say which mailbox this ticket belongs to. Send this one from Freshdesk.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); return; }
+      var dl = el('dl', 'compose-meta');
+      add(dl, el('dt', null, 'From'), el('dd', null, (c.from_name ? c.from_name + ' ' : '') + c.from), el('dt', null, 'To'), el('dd', null, c.to));
+      var cc = el('input'); cc.type = 'text'; cc.value = (c.cc || []).join(', '); cc.placeholder = 'CC, separated by commas'; cc.setAttribute('aria-label', 'CC');
+      var body = el('textarea', 'compose-body'); body.rows = 10; body.value = draft || ''; body.setAttribute('aria-label', 'Reply text');
+      var st = el('select'); st.setAttribute('aria-label', 'Status after sending');
+      st.appendChild(new Option('Leave the status as it is', ''));
+      (c.statuses || []).forEach(function (s) { if (Number(s.code) !== Number(c.status)) st.appendChild(new Option('Then set status: ' + s.label, s.code)); });
+      var files = el('input'); files.type = 'file'; files.multiple = true; files.setAttribute('aria-label', 'Attach files');
+      var note = el('p', 'muted small', 'Up to 5 files, 10 MB in total. The member sees this exactly as written, from ' + c.from + '.');
+      var err = el('p', 'error'); err.setAttribute('role', 'alert');
+      var send = btn('Review and send', 'btn primary', function () {
+        err.textContent = '';
+        var text = body.value.trim();
+        if (text.length < 2) { err.textContent = 'Write the reply first.'; return; }
+        if (send.getAttribute('data-sure') !== '1') {
+          send.setAttribute('data-sure', '1');
+          send.textContent = 'Send now to ' + c.to + (cc.value.trim() ? ' (+CC)' : '') + (files.files.length ? ' with ' + files.files.length + ' file(s)' : '');
+          return;
+        }
+        send.disabled = true; send.textContent = 'Sending\u2026';
+        var init = { method: 'POST', credentials: 'same-origin', headers: { 'x-requested-with': 'cms' } };
+        if (files.files.length) {
+          var form = new FormData(); form.append('body', text); form.append('cc', cc.value); if (st.value) form.append('status', st.value);
+          for (var i = 0; i < files.files.length; i++) form.append('files', files.files[i]);
+          init.body = form;
+        } else { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify({ body: text, cc: cc.value, status: st.value || null }); }
+        fetch('/api/tickets/' + t.ticket_id + '/reply', init).then(function (res) { return res.json().catch(function () { return {}; }); }).then(function (r) {
+          if (r && r.ok) {
+            clear(box); add(box, el('h2', null, 'Reply sent'));
+            box.appendChild(el('p', null, 'Sent to ' + r.sent.to + ' from ' + r.sent.from + (r.sent.files ? ', with ' + r.sent.files + ' file(s)' : '') + '.'));
+            if (r.status) box.appendChild(el('p', r.status.ok ? 'muted' : 'error', r.status.ok ? 'Status changed in Freshdesk.' : 'The reply was sent, but the status was NOT changed: ' + (r.status.error || 'Freshdesk refused.')));
+            box.appendChild(el('p', 'muted small', 'It appears in the case history within a few minutes.'));
+            listCache = {};
+          } else { err.textContent = (r && r.error) || 'The reply was NOT sent. Try again, or send it from Freshdesk.'; send.disabled = false; send.removeAttribute('data-sure'); send.textContent = 'Review and send'; }
+        }).catch(function () { err.textContent = 'The reply may not have been sent: the connection dropped. Check the ticket in Freshdesk before sending again.'; send.disabled = false; send.removeAttribute('data-sure'); send.textContent = 'Review and send'; });
+      });
+      [body, cc, st, files].forEach(function (n) { n.addEventListener('input', function () { if (send.getAttribute('data-sure') === '1') { send.removeAttribute('data-sure'); send.textContent = 'Review and send'; } }); });
+      add(box, dl, cc, body, st, files, note, add(el('div', 'row'), send, btn('Cancel', 'btn tiny', renderReply)), err);
+      body.focus();
+    }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('p', 'muted', 'Could not reach Freshdesk just now.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); } });
+  }
+
   function renderReply() {
     var box = $('reply-card'), r = (guidance().suggested_replies || [])[0];
-    show(box, !!(r && r.body));
-    if (!r || !r.body) return;
+    var canSend = !!(state.me && state.me.sending && state.data && liveTicket() && c0().status !== 'closed');
+    show(box, !!(r && r.body) || canSend);
+    if (!(r && r.body)) {
+      if (canSend) { clear(box); add(box, el('h2', null, 'Reply'), add(el('div', 'row'), btn('Write a reply from here', 'btn primary tiny', function () { openComposer(''); }))); }
+      return;
+    }
     clear(box);
     add(box, aiHead('Draft reply'));
     if (r.subject) box.appendChild(el('strong', null, r.subject));
     box.appendChild(el('div', 'reply', r.body));
-    add(box, add(el('div', 'row'), btn('Copy reply', 'btn primary tiny', function () { copy(r.body, 'Reply copied. Paste it into Freshdesk and check it before sending.'); }), (function () {
+    add(box, add(el('div', 'row'), canSend ? btn('Edit and send from here', 'btn primary tiny', function () { openComposer(r.body); }) : null, btn('Copy reply', canSend ? 'btn tiny' : 'btn primary tiny', function () { copy(r.body, 'Reply copied. Paste it into Freshdesk and check it before sending.'); }), (function () {
       var live = state.data.tickets.filter(function (t) { return !t.is_final && t.web_url && /^https:\/\/[a-z0-9-]+\.freshdesk\.com\//.test(t.web_url); }).pop();
       if (!live) return el('span', 'muted small', 'Sent from Freshdesk, not from here.');
       return btn('Copy and open ticket ' + live.ticket_id, 'btn tiny', function () { copy(r.body, 'Reply copied. Paste it into the Freshdesk reply box and check it before sending.'); window.open(live.web_url, '_blank', 'noopener'); });
