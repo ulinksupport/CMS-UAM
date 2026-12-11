@@ -325,3 +325,53 @@ th, td { padding: 15px 18px; } .latest { line-height: 1.5; font-size: 14px; }
 @media (max-width: 720px) { th:nth-child(4), td:nth-child(4) { display: table-cell; } th:nth-child(2), td:nth-child(2) { display: none; } .case-cell span { max-width: 22ch; } }
 
 .kpi.turn { border-top-color: var(--amber); }
+
+/* ================= update 11: calmer list, motion, power-user touches ================= */
+/* list: member first, reasons in ink with a coloured edge instead of a wall of red */
+.member-cell strong { display: block; font-weight: 600; } .member-cell strong.unnamed { color: var(--muted); font-weight: 500; font-style: italic; }
+.case-cell strong { font-weight: 600; font-variant-numeric: tabular-nums; }
+.latest.todo { color: var(--ink); font-weight: 500; border-left: 3px solid var(--amber); padding-left: 10px; }
+.latest.todo.high { border-left-color: var(--red); }
+.last-msg { white-space: nowrap; font-size: 13px; color: var(--ink-2); }
+.last-msg span { display: block; } .last-msg small { color: var(--muted); }
+.last-msg .theirs { color: var(--amber); font-weight: 600; }
+td:last-child .pill { margin: 2px 4px 2px 0; }
+tbody tr { transition: background .12s ease; }
+tbody tr:focus { outline: none; background: var(--teal-soft); box-shadow: inset 3px 0 0 var(--teal); }
+.head-tools { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.sort { font-size: 12.5px; color: var(--muted); display: flex; align-items: center; gap: 6px; }
+.sort select { padding: 5px 8px; font-size: 13px; border-radius: 8px; }
+.keys { margin: 14px 2px 0; } kbd { font: 600 11px/1 ui-monospace, monospace; background: #fff; border: 1px solid var(--line); border-bottom-width: 2px; border-radius: 5px; padding: 2px 6px; color: var(--ink-2); }
+@media (hover: none) { .keys { display: none; } }
+/* column visibility for the new order: 1 member, 2 reference, 3 stage, 4 to do, 5 last message, 6 flags */
+th:nth-child(n), td:nth-child(n) { display: table-cell; }
+@media (max-width: 1180px) { th:nth-child(3), td:nth-child(3) { display: none; } }
+@media (max-width: 940px) { th:nth-child(5), td:nth-child(5) { display: none; } .member-cell .avatar { display: none; } }
+@media (max-width: 680px) { th:nth-child(2), td:nth-child(2), th:nth-child(6), td:nth-child(6) { display: none; } th, td { padding: 12px 10px; } }
+
+/* case page: move through the queue */
+.case-nav { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 10px; }
+.case-step { display: flex; align-items: center; gap: 10px; }
+.back { margin: 0; }
+
+/* motion: quick, quiet, and off for people who ask for less */
+@keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
+@keyframes slide-in { from { transform: translateX(24px); opacity: 0; } to { transform: none; opacity: 1; } }
+@keyframes pop { from { transform: translate(-50%, 10px); opacity: 0; } to { transform: translate(-50%, 0); opacity: 1; } }
+tbody tr { animation: rise .22s ease both; }
+#case-view .hero, #case-view .panel { animation: rise .26s ease both; }
+#case-view .col.side .panel { animation-delay: .05s; }
+.drawer:not([hidden]) { animation: slide-in .2s ease both; }
+.toast:not([hidden]) { animation: pop .18s ease both; }
+.kpi { transition: transform .14s ease, box-shadow .14s ease, border-color .14s ease; }
+.kpi:hover { transform: translateY(-2px); box-shadow: 0 8px 22px rgba(12, 35, 64, .12); }
+.kpi:active, .btn:active { transform: translateY(1px); }
+.btn { transition: background .12s ease, border-color .12s ease, transform .08s ease; }
+.fab { transition: transform .14s ease, background .14s ease; } .fab:hover { transform: translateY(-2px); }
+.line, .event, .step, .ticket, .sugg { transition: background .12s ease, border-color .12s ease; }
+.step:hover, .ticket:hover, .sugg:hover { border-color: #c9d3df; }
+.stage.now { position: relative; overflow: hidden; }
+@media (prefers-reduced-motion: reduce) {
+  tbody tr, #case-view .hero, #case-view .panel, .drawer:not([hidden]), .toast:not([hidden]) { animation: none; }
+  .kpi, .btn, .fab { transition: none; } .kpi:hover, .fab:hover { transform: none; }
+}

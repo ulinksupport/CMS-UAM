@@ -49,13 +49,16 @@
             <h1 id="list-title">Cases</h1>
             <p id="sync" class="muted small"></p>
           </div>
-          <nav id="tabs" class="tabs small-tabs" aria-label="More lists"></nav>
+          <div class="head-tools">
+            <label class="sort" id="sort-wrap" hidden>Order <select id="sort" aria-label="Order of the list"><option value="">Most urgent first</option><option value="waiting">Waiting longest first</option></select></label>
+            <nav id="tabs" class="tabs small-tabs" aria-label="More lists"></nav>
+          </div>
         </div>
         <div id="kpis" class="kpis"></div>
         <div class="panel table-wrap">
           <table>
             <thead>
-              <tr><th>Case</th><th>Member</th><th>Stage</th><th>Latest update or what to do</th><th>Flags</th><th>Updated</th></tr>
+              <tr><th>Member</th><th>Claim or ticket</th><th>Stage</th><th>What to do, or latest update</th><th>Last message</th><th>Flags</th></tr>
             </thead>
             <tbody id="rows"></tbody>
           </table>
@@ -66,10 +69,14 @@
           <button id="prev" type="button" class="btn">Previous</button>
           <button id="next" type="button" class="btn">Next</button>
         </div>
+        <p class="keys muted small">Keyboard: <kbd>/</kbd> search &nbsp; <kbd>J</kbd> <kbd>K</kbd> move down and up &nbsp; <kbd>Enter</kbd> open &nbsp; <kbd>Esc</kbd> back &nbsp; <kbd>A</kbd> ask about the open case</p>
       </section>
 
       <section id="case-view" hidden>
-        <button id="back" type="button" class="btn ghost back">&larr; All cases</button>
+        <div class="case-nav">
+          <button id="back" type="button" class="btn ghost back">&larr; Back to the list</button>
+          <span class="case-step"><button id="case-prev" type="button" class="btn tiny">&lsaquo; Previous</button><span id="case-pos" class="muted small"></span><button id="case-next" type="button" class="btn tiny">Next case &rsaquo;</button></span>
+        </div>
         <div id="case-head" class="hero"></div>
         <div class="grid">
           <div class="col">

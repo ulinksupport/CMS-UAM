@@ -234,7 +234,7 @@ export default {
         const tab = url.searchParams.get('tab') || 'open';
         return json(await rpc(env, 'cms_api_cases', {
           p_insurer: url.searchParams.get('insurer') || null,
-          p_tab: TABS.has(tab) ? tab : 'open',
+          p_tab: TABS.has(tab.split(':')[0]) ? tab.split(':')[0] + (tab.split(':')[1] === 'waiting' ? ':waiting' : '') : 'open',
           p_q: (url.searchParams.get('q') || '').slice(0, 100) || null,
           p_limit: Math.min(200, Math.max(1, Number(url.searchParams.get('limit')) || 50)),
           p_offset: Math.max(0, Number(url.searchParams.get('offset')) || 0),

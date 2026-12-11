@@ -15,7 +15,7 @@
   var ROLE = { primary: 'Claim / LOG', complaint: 'Complaint', noc: 'NOC', other: 'Other' };
   var WAITING = { ulink: 'Ulink', member: 'the member', provider: 'the provider', insurer: 'the insurer', none: 'nobody' };
 
-  var state = { tab: 'open', insurer: '', q: '', offset: 0, total: 0, caseId: null, data: null, view: 'summary', lang: 'en', me: null, briefTries: 0 };
+  var state = { tab: 'open', sort: '', order: [], insurer: '', q: '', offset: 0, total: 0, caseId: null, data: null, view: 'summary', lang: 'en', me: null, briefTries: 0 };
   var listTimer = null, briefTimer = null, searchTimer = null;
   var caseCache = {}, listCache = {}, asking = false, warmTimer = null, warmedKey = null;
 
@@ -101,7 +101,9 @@
   $('logout').addEventListener('click', function () { api('/auth/logout', { method: 'POST' }).catch(function () {}).then(showLogin); });
 
   // ---------- list ----------
-  function setTab(t) { state.tab = t; state.offset = 0; renderTabs(); loadSummary(); loadList(); }
+  function remember() { try { sessionStorage.setItem('cms_view', JSON.stringify({ tab: state.tab, sort: state.sort, insurer: state.insurer })); } catch (e) { /* optional */ } }
+  function recall() { try { var v = JSON.parse(sessionStorage.getItem('cms_view') || '{}'); if (v.tab) state.tab = v.tab; state.sort = v.sort || ''; state.insurer = v.insurer || ''; } catch (e) { /* optional */ } }
+  function setTab(t) { state.tab = t; state.offset = 0; remember(); renderTabs(); loadSummary(); loadList(); }
   function renderTabs() {
     var nav = clear($('tabs'));
     TABS.forEach(function (t) {
@@ -109,6 +111,17 @@
       if (state.tab === t[0]) b.setAttribute('aria-current', 'true');
       nav.appendChild(b);
     });
+    show($('sort-wrap'), state.tab === 'act' || state.tab === 'turn' || state.tab === 'open');
+    $('sort').value = state.sort;
+  }
+  $('sort').addEventListener('change', function () { state.sort = this.value; state.offset = 0; remember(); loadList(); });
+  function wrote(r) {
+    var td = el('td', 'last-msg'), i = r.last_in_at ? new Date(r.last_in_at).getTime() : 0, o = r.last_out_at ? new Date(r.last_out_at).getTime() : 0;
+    if (!i && !o) return td;
+    var theirs = i > o;
+    add(td, el('span', theirs && r.status === 'open' && r.waiting_on === 'ulink' ? 'theirs' : '', theirs ? 'They wrote' : 'Ulink wrote'), el('small', null, ago(theirs ? r.last_in_at : r.last_out_at)));
+    td.title = (r.last_in_at ? 'Last message received: ' + fmt(r.last_in_at) : 'No message received') + '\n' + (r.last_out_at ? 'Last message sent by Ulink: ' + fmt(r.last_out_at) : 'Ulink has not written yet');
+    return td;
   }
   function loadSummary() {
     return api('/summary' + (state.insurer ? '?insurer=' + encodeURIComponent(state.insurer) : '')).then(function (s) {
@@ -122,6 +135,7 @@
       if (!sel.options.length) {
         sel.appendChild(new Option('All insurers', ''));
         (s.insurers || []).forEach(function (i) { sel.appendChild(new Option(i.name, i.key)); });
+        sel.value = state.insurer;
       }
       var name = sel.options[sel.selectedIndex] ? sel.options[sel.selectedIndex].text : 'All insurers';
       $('list-title').textContent = state.insurer ? name + ' cases' : 'All cases';
@@ -139,13 +153,13 @@
     if (r.attention === 'high' && r.status === 'open') td.appendChild(el('span', 'pill red', 'Act now'));
     if (r.status === 'open' && WAITING[r.waiting_on] && r.waiting_on !== 'ulink' && r.waiting_on !== 'none') td.appendChild(el('span', 'pill grey', 'Waiting: ' + WAITING[r.waiting_on].replace('the ', '')));
     else if (r.needs_reply && r.attention !== 'high') td.appendChild(el('span', 'pill amber', 'Our turn'));
-    if (r.can_close) { var cc = el('span', 'pill green', 'Can close'); cc.title = r.close_reason || ''; td.appendChild(cc); }
+    if (r.can_close && r.attention !== 'high') { var cc = el('span', 'pill green', 'Can close'); cc.title = r.close_reason || ''; td.appendChild(cc); }
     if (r.overdue) td.appendChild(el('span', 'pill red', 'Overdue'));
     if (r.has_complaint) td.appendChild(el('span', 'pill red', 'Complaint'));
     if (r.conflict || r.suggestions) td.appendChild(el('span', 'pill violet', 'Link to check')); else if (r.unlinked) td.appendChild(el('span', 'pill grey', 'Not linked'));
     return td;
   }
-  function listKey() { return [state.tab, state.insurer, state.q, state.offset].join('|'); }
+  function listKey() { return [state.tab, state.sort, state.insurer, state.q, state.offset].join('|'); }
   function prefetch(id) {
     var c = caseCache[id];
     if (c && Date.now() - c.at < 30000) return;
@@ -155,19 +169,21 @@
   function renderList(data) {
     state.total = data.total || 0;
     var body = clear($('rows'));
-    (data.rows || []).forEach(function (r) {
-      var tr = el('tr'); tr.tabIndex = 0;
+    state.order = (data.rows || []).map(function (r) { return r.id; });
+    (data.rows || []).forEach(function (r, n) {
+      var tr = el('tr'); tr.tabIndex = 0; tr.style.animationDelay = Math.min(n, 12) * 18 + 'ms';
+      var first = (r.ticket_ids || [])[0];
       var c = el('td', 'case-cell');
-      add(c, el('strong', null, r.claim_id || r.case_ref), el('span', null, r.ticket_type || r.subject || ''), r.ticket_count > 1 ? el('small', null, r.ticket_count + ' tickets') : null);
-      var who = el('div'); add(who, el('span', null, r.member_name || 'Not recorded'), el('small', null, r.insurer || ''));
-      var m = el('td'); add(m, add(el('div', 'member-cell'), el('span', 'avatar soft', initials(r.member_name)), who));
+      add(c, el('strong', null, r.claim_id || (first ? 'Ticket ' + first : r.case_ref)), el('span', null, r.ticket_type || r.subject || ''), r.ticket_count > 1 ? el('small', null, r.ticket_count + ' tickets in this case') : null);
+      var who = el('div'); add(who, el('strong', r.member_name ? '' : 'unnamed', r.member_name || 'Name not recorded'), el('small', null, r.insurer || ''));
+      var m = el('td'); add(m, add(el('div', 'member-cell'), el('span', 'avatar soft', r.member_name ? initials(r.member_name) : '?'), who));
       var st = el('td'); st.appendChild(el('span', 'pill ' + (r.status === 'closed' ? 'green' : 'teal'), r.status_label || r.status));
       var lt = el('td');
-      if (r.attention === 'high' && r.status === 'open' && r.attention_reason) lt.appendChild(el('div', 'latest todo', r.attention_reason));
+      if (r.status === 'open' && r.waiting_on === 'ulink' && r.attention_reason && r.attention !== 'low') lt.appendChild(el('div', 'latest todo ' + r.attention, r.attention_reason));
       else if (state.tab === 'close' && r.close_reason) lt.appendChild(el('div', 'latest', r.close_reason));
       else lt.appendChild(el('div', 'latest' + (r.latest ? '' : ' none'), r.latest || (r.status === 'open' ? 'Brief not written yet' : '')));
       lt.title = (r.attention_reason ? r.attention_reason + '\n\n' : '') + (r.latest || '');
-      add(tr, c, m, st, lt, flags(r), el('td', null, ago(r.last_activity_at)));
+      add(tr, m, c, st, lt, wrote(r), flags(r));
       function open() { location.hash = '#/case/' + r.id; }
       tr.addEventListener('click', open);
       tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') open(); });
@@ -188,7 +204,8 @@
     $('next').disabled = state.offset + PAGE >= state.total;
   }
   function loadList() {
-    var qs = '?tab=' + state.tab + '&limit=' + PAGE + '&offset=' + state.offset;
+    var sortable = state.tab === 'act' || state.tab === 'turn' || state.tab === 'open';
+    var qs = '?tab=' + state.tab + (sortable && state.sort ? ':' + state.sort : '') + '&limit=' + PAGE + '&offset=' + state.offset;
     if (state.insurer) qs += '&insurer=' + encodeURIComponent(state.insurer);
     if (state.q) qs += '&q=' + encodeURIComponent(state.q);
     var key = listKey();
@@ -200,7 +217,7 @@
   }
   $('prev').addEventListener('click', function () { state.offset = Math.max(0, state.offset - PAGE); loadList(); });
   $('next').addEventListener('click', function () { state.offset += PAGE; loadList(); });
-  $('insurer').addEventListener('change', function () { state.insurer = this.value; state.offset = 0; if (state.caseId) location.hash = ''; else { loadSummary(); loadList(); } });
+  $('insurer').addEventListener('change', function () { state.insurer = this.value; state.offset = 0; remember(); if (state.caseId) location.hash = ''; else { loadSummary(); loadList(); } });
   $('search').addEventListener('input', function () {
     var v = this.value.trim();
     clearTimeout(searchTimer);
@@ -246,7 +263,6 @@
     var ov0 = (brief() && brief().overview && brief().overview.overview) || {};
     var shown = ov0.member_name || (/[A-Za-z\u1000-\u109F]{3}/.test(c.member_name || '') && !/^(claim|claims|ayas?|ulink|uam|admin|support|info|hr)\b/i.test(c.member_name) ? c.member_name : '') || c.claim_id || c.case_ref;
     add(top, el('h1', null, shown), el('span', 'pill ' + (c.status === 'closed' ? 'green' : ''), main.status || (c.status === 'closed' ? 'Closed' : 'Open')));
-    if (c.needs_reply) top.appendChild(el('span', 'pill amber', 'Needs reply'));
     if (c.has_complaint) top.appendChild(el('span', 'pill red', 'Complaint'));
     if (main.overdue) top.appendChild(el('span', 'pill red', 'Overdue in Freshdesk'));
     head.appendChild(top);
@@ -270,6 +286,8 @@
     }
     var idx = -1;
     STAGES.forEach(function (s, i) { if (s[0] === main.stage) idx = i; });
+    // A complaint or NOC ticket has no stage of its own: show how far the claim itself has got.
+    if (idx < 0 && !prim.is_final) STAGES.forEach(function (s, i) { if (s[0] === prim.stage) idx = i; });
     if (c.status === 'closed') idx = STAGES.length - 1;
     if (idx >= 0) {
       var bar = el('div', 'stages');
@@ -700,6 +718,42 @@
     act(api('/cases/' + state.caseId + '/link', { method: 'POST', body: { ticket_id: n } }), 'Ticket ' + n + ' linked to this case.');
   });
   $('back').addEventListener('click', function () { location.hash = ''; });
+  function step(by) { var i = state.order.indexOf(state.caseId); if (i < 0) return; var id = state.order[i + by]; if (id) location.hash = '#/case/' + id; }
+  $('case-prev').addEventListener('click', function () { step(-1); });
+  $('case-next').addEventListener('click', function () { step(1); });
+  function renderStep() {
+    var i = state.order.indexOf(state.caseId), on = i >= 0 && state.order.length > 1;
+    show($('case-prev').parentNode, on);
+    if (!on) return;
+    $('case-prev').disabled = i === 0; $('case-next').disabled = i === state.order.length - 1;
+    $('case-pos').textContent = (i + 1) + ' of ' + state.order.length + ' in this list';
+    if (state.order[i + 1]) prefetch(state.order[i + 1]);   // the next case opens at once
+  }
+
+  // ---------- keyboard ----------
+  document.addEventListener('keydown', function (ev) {
+    var t = ev.target, typing = t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable);
+    if (ev.metaKey || ev.ctrlKey || ev.altKey || $('app').hidden) return;
+    if (ev.key === 'Escape') {
+      if (!$('chat').hidden) return;                       // the chat closes itself
+      if (typing) { t.blur(); return; }
+      if (state.caseId) location.hash = '';
+      return;
+    }
+    if (typing) return;
+    if (ev.key === '/') { ev.preventDefault(); $('search').focus(); $('search').select(); return; }
+    if (state.caseId) {
+      if (ev.key === 'a' || ev.key === 'A') { ev.preventDefault(); $('chat-open').click(); }
+      if (ev.key === 'j' || ev.key === 'J' || ev.key === 'ArrowRight') step(1);
+      if (ev.key === 'k' || ev.key === 'K' || ev.key === 'ArrowLeft') step(-1);
+      return;
+    }
+    if (ev.key === 'j' || ev.key === 'J' || ev.key === 'k' || ev.key === 'K') {
+      var rows = [].slice.call($('rows').children), at = rows.indexOf(document.activeElement);
+      var next = rows[Math.max(0, Math.min(rows.length - 1, at + (ev.key.toLowerCase() === 'j' ? 1 : -1)))] || rows[0];
+      if (next) { ev.preventDefault(); next.focus(); next.scrollIntoView({ block: 'nearest' }); }
+    }
+  });
 
   // ---------- routing and refresh ----------
   function route() {
@@ -708,7 +762,7 @@
     clearTimeout(briefTimer);
     show($('list-view'), !state.caseId); show($('case-view'), !!state.caseId);
     show($('chat'), false); show($('chat-open'), !!state.caseId);
-    if (state.caseId) { state.view = 'summary'; state.lang = 'en'; state.find = ''; state.keyOnly = false; loadCase(state.caseId); window.scrollTo(0, 0); }
+    if (state.caseId) { state.view = 'summary'; state.lang = 'en'; state.find = ''; state.keyOnly = false; renderStep(); loadCase(state.caseId); window.scrollTo(0, 0); }
     else { loadSummary(); loadList(); }
   }
   window.addEventListener('hashchange', route);
@@ -723,7 +777,7 @@
   }
   function hint(on) { try { if (on) sessionStorage.setItem('cms_in', '1'); else sessionStorage.removeItem('cms_in'); } catch (e) { /* storage can be blocked */ } }
   function hinted() { try { return sessionStorage.getItem('cms_in') === '1'; } catch (e) { return false; } }
-  function enter() { show($('login'), false); show($('app'), true); renderTabs(); route(); startPolling(); }
+  function enter() { show($('login'), false); show($('app'), true); recall(); renderTabs(); route(); startPolling(); }
   function start() {
     // Signed in earlier in this tab: start loading the cases at once instead of waiting for the account check.
     var early = hinted();
