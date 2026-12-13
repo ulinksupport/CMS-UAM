@@ -453,9 +453,37 @@ export default {
         const email = (url.searchParams.get('email') || '').trim();
         if (!EMAIL.test(email)) return json({ error: 'bad_request' }, 400);
         if (!env.FRESHDESK_API_KEY) return json({ ok: false, error: 'The Freshdesk key is not set on the Worker.' });
-        const r = await fd(env, `/tickets?email=${encodeURIComponent(email)}&order_by=created_at&order_type=desc&per_page=10`);
+        // Freshdesk only accepts the email filter for an address it already knows, so look the contact up first.
+        const who = await fd(env, `/contacts?email=${encodeURIComponent(email)}`);
+        if (!who.ok) return json({ ok: false, error: fdProblem(who) });
+        if (!Array.isArray(who.body) || !who.body[0]) return json({ ok: true, known: false, tickets: [] });
+        const r = await fd(env, `/tickets?requester_id=${who.body[0].id}&order_by=created_at&order_type=desc&per_page=10`);
         if (!r.ok) return json({ ok: false, error: fdProblem(r) });
         return json({ ok: true, tickets: (r.body || []).map((t) => ({ id: t.id, subject: t.subject, status: t.status, group_id: t.group_id, email_config_id: t.email_config_id, created_at: t.created_at })) });
+      }
+
+      if (path === '/api/fd/test-ticket' && request.method === 'POST') {
+        // Creates one labelled test ticket addressed to an approved test address, and lists it as a test ticket.
+        if (session.role !== 'admin') return json({ error: 'forbidden' }, 403);
+        if (!env.FRESHDESK_API_KEY) return json({ ok: false, error: 'The Freshdesk key is not set on the Worker.' });
+        const b = await request.json().catch(() => ({}));
+        const email = String(b.email || '').trim().toLowerCase();
+        const mailbox = String(b.mailbox || '').trim().toLowerCase();
+        if (!EMAIL.test(email) || (mailbox && !EMAIL.test(mailbox))) return json({ error: 'bad_request' }, 400);
+        const okd = await rpc(env, 'cms_api_write_test', { p_action: 'email_ok', p_email: email });
+        if (!okd || !okd.ok) return json({ ok: false, error: 'That address is not on the list of approved test addresses.' }, 403);
+        const want = mailbox || okd.reply_agent_email;
+        const configs = await fd(env, '/email_configs?per_page=100');
+        const cfg = configs.ok && Array.isArray(configs.body) ? configs.body.find((c) => String(c.reply_email || '').toLowerCase() === want) : null;
+        if (!cfg) return json({ ok: false, error: 'Freshdesk has no mailbox with that address.' });
+        const payload = { email, subject: 'CMS send test, please ignore', description: '<div>Test ticket created from the Myanmar CMS. Please ignore; it will be deleted.</div>', status: 2, priority: 1, source: 2, email_config_id: cfg.id };
+        if (cfg.group_id) payload.group_id = cfg.group_id;
+        const r = await fd(env, '/tickets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+        const id = r.ok && r.body ? r.body.id : null;
+        await fdLog(env, id || 0, session.email, 'create_test', { email, mailbox: cfg.reply_email, group_id: cfg.group_id || null }, r.ok, r.ok ? null : fdProblem(r));
+        if (!id) return json({ ok: false, error: fdProblem(r) });
+        await rpc(env, 'cms_api_write_test', { p_action: 'add', p_ticket: id });
+        return json({ ok: true, ticket: id, mailbox: cfg.reply_email });
       }
 
       m = path.match(/^\/api\/tickets\/(\d{1,12})\/compose$/);
@@ -479,6 +507,7 @@ export default {
         if (!gate.check.test || session.role !== 'admin') return json({ ok: false, error: 'Only a ticket listed as a test ticket can be deleted from here.' }, 403);
         const r = await fd(env, `/tickets/${Number(m[1])}`, { method: 'DELETE' });
         await fdLog(env, Number(m[1]), session.email, 'delete_test', {}, r.ok, r.ok ? null : fdProblem(r));
+        if (r.ok) await rpc(env, 'cms_api_write_test', { p_action: 'remove', p_ticket: Number(m[1]) }).catch(() => null);
         return json(r.ok ? { ok: true } : { ok: false, error: fdProblem(r) });
       }
 

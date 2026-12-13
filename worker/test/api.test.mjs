@@ -227,5 +227,6 @@ test('api flow', async (t) => {
     writeCheck = { allowed: true, test: false, statuses: [] };
     assert.equal((await worker.fetch(post('/api/tickets/555/delete-test', {}, { cookie }), on)).status, 403);
     assert.equal((await worker.fetch(req('/api/fd/find?email=someone@example.com', { headers: { cookie } }), on)).status, 403);
+    assert.equal((await worker.fetch(post('/api/fd/test-ticket', { email: 'someone@example.com' }, { cookie }), on)).status, 403);
   });
 });
