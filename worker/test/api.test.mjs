@@ -202,7 +202,7 @@ test('api flow', async (t) => {
 
   await t.test('a reply goes from the ticket own mailbox, then the status is set, and both are logged', async () => {
     const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
-    writeCheck = { allowed: true, test: false, statuses: [{ code: 5, label: 'Closed' }, { code: 23, label: 'JD1-Pending Doc' }], closed_status: 5, status_code: 2, reply_agent_email: 'shared@example.com' };
+    writeCheck = { allowed: true, test: false, statuses: [{ code: 5, label: 'Closed' }, { code: 23, label: 'JD1-Pending Doc' }], closed_status: 5, status_code: 2, reply_agent_email: 'shared@example.com', footers: { 'insurer@example.com': 'Standard notice.' } };
     const compose = await (await worker.fetch(req('/api/tickets/555/compose', { headers: { cookie } }), on)).json();
     assert.equal(compose.from, 'insurer@example.com');
     assert.equal(compose.to, 'member@example.com');
@@ -215,6 +215,8 @@ test('api flow', async (t) => {
     assert.equal(sent.user_id, 42);
     assert.deepEqual(sent.cc_emails, ['hr@example.com']);
     assert.ok(sent.body.includes('&lt;one&gt;') && !sent.body.includes('<one>'));
+    assert.ok(sent.body.endsWith('Standard notice.</div></div>'));
+    assert.equal(compose.footer, 'Standard notice.');
     assert.equal(JSON.parse(calls.find((c) => c.method === 'PUT').body).status, 5);
     assert.equal(calls.filter((c) => c.url.endsWith('/rpc/cms_api_write_log')).length, 2);
     const bad = await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there', cc: ['not-an-address'] }, { cookie }), on);

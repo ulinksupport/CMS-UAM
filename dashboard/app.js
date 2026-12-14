@@ -403,7 +403,11 @@
       var dl = el('dl', 'compose-meta');
       add(dl, el('dt', null, 'From'), el('dd', null, (c.from_name ? c.from_name + ' ' : '') + c.from), el('dt', null, 'To'), el('dd', null, c.to));
       var cc = el('input'); cc.type = 'text'; cc.value = (c.cc || []).join(', '); cc.placeholder = 'CC, separated by commas'; cc.setAttribute('aria-label', 'CC');
-      var body = el('textarea', 'compose-body'); body.rows = 10; body.value = draft || ''; body.setAttribute('aria-label', 'Reply text');
+      // The team signs each reply with their own name; start the reply with that sign-off in place.
+      var signOff = 'Thank you and Best Regards,\n' + ((state.me && state.me.name) || '');
+      var start = (draft || '').replace(/\s+$/, '');
+      if (!/(regards|thank you!?|sincerely)[,!. ]*\n?.{0,40}$/i.test(start)) start = (start ? start + '\n\n' : 'Dear Valued Customer,\n\n\n\n') + signOff;
+      var body = el('textarea', 'compose-body'); body.rows = 12; body.value = start; body.setAttribute('aria-label', 'Reply text');
       var st = el('select'); st.setAttribute('aria-label', 'Status after sending');
       st.appendChild(new Option('Leave the status as it is', ''));
       (c.statuses || []).forEach(function (s) { if (Number(s.code) !== Number(c.status)) st.appendChild(new Option('Then set status: ' + s.label, s.code)); });
@@ -437,7 +441,9 @@
         }).catch(function () { err.textContent = 'The reply may not have been sent: the connection dropped. Check the ticket in Freshdesk before sending again.'; send.disabled = false; send.removeAttribute('data-sure'); send.textContent = 'Review and send'; });
       });
       [body, cc, st, files].forEach(function (n) { n.addEventListener('input', function () { if (send.getAttribute('data-sure') === '1') { send.removeAttribute('data-sure'); send.textContent = 'Review and send'; } }); });
-      add(box, dl, cc, body, st, files, note, add(el('div', 'row'), send, btn('Cancel', 'btn tiny', renderReply)), err);
+      var foot = null;
+      if (c.footer) { foot = el('details', 'compose-footer'); add(foot, el('summary', null, 'Standard footer added below your reply'), el('div', 'event-text', c.footer)); }
+      add(box, dl, cc, body, foot, st, files, note, add(el('div', 'row'), send, btn('Cancel', 'btn tiny', renderReply)), err);
       body.focus();
     }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('p', 'muted', 'Could not reach Freshdesk just now.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); } });
   }

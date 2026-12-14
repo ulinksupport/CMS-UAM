@@ -146,12 +146,20 @@ async function fdTicket(env, ticket) {
 const fdLog = (env, ticket, actor, action, detail, ok, error) =>
   rpc(env, 'cms_api_write_log', { p_ticket: ticket, p_actor: actor, p_action: action, p_detail: detail, p_ok: ok, p_error: error || null }).catch(() => null);
 
+// The standard footer the team's Freshdesk replies carry for this mailbox (set in the database), or nothing.
+const footerFor = (check, from) => {
+  const f = check && check.footers && from ? check.footers[String(from).toLowerCase()] : null;
+  return typeof f === 'string' && f.trim() ? f.trim() : '';
+};
+const withFooter = (text, footer) => html(text) + (footer ? `<div><br></div><div style="font-size:12px;color:#666">${html(footer)}</div>` : '');
+
 async function fdCompose(env, ticket, session) {
   const gate = await fdGate(env, ticket, session);
   if (gate.stop) return gate.stop;
   const info = await fdTicket(env, ticket);
   if (info.error) return json({ ok: false, error: info.error });
   return json({ ok: true, allowed: true, test: gate.check.test, to: info.to, cc: info.cc, from: info.from, from_name: info.fromName,
+    footer: footerFor(gate.check, info.from),
     subject: info.ticket.subject, status: info.ticket.status, statuses: gate.check.statuses || [], closed_status: gate.check.closed_status });
 }
 
@@ -200,14 +208,14 @@ async function fdReply(env, request, ticket, session) {
   let init;
   if (files.length) {
     const out = new FormData();
-    out.append('body', html(text));
+    out.append('body', withFooter(text, footerFor(gate.check, info.from)));
     out.append('from_email', info.from);
     if (agentId) out.append('user_id', String(agentId));
     cc.forEach((e) => out.append('cc_emails[]', e));
     files.forEach((f) => out.append('attachments[]', f, f.name || 'file'));
     init = { method: 'POST', body: out };
   } else {
-    const payload = { body: html(text), from_email: info.from, cc_emails: cc };
+    const payload = { body: withFooter(text, footerFor(gate.check, info.from)), from_email: info.from, cc_emails: cc };
     if (agentId) payload.user_id = agentId;
     init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) };
   }
