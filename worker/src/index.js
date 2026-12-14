@@ -460,6 +460,9 @@ export default {
         return json(await rpc(env, 'cms_api_link', { p_case: m[1], p_ticket: ticket, p_actor: actor }));
       }
 
+      if (path === '/api/due-to-close' && request.method === 'GET') return json(await rpc(env, 'cms_api_due_to_close', {}));
+      if (path === '/api/writes' && request.method === 'GET') return json(await rpc(env, 'cms_api_writes', { p_limit: 150 }));
+
       if (path === '/api/fd/find' && request.method === 'GET') {
         // Finds tickets by the sender's address, for example a test email, without anyone opening Freshdesk.
         if (session.role !== 'admin') return json({ error: 'forbidden' }, 403);

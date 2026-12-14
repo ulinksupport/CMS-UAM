@@ -36,7 +36,8 @@
 
   <div id="app" hidden>
     <header class="top">
-      <a class="brand" href="#"><img class="mark-img" src="logo-mark.png" alt="" width="30" height="30"><span>Myanmar CMS</span></a>
+      <button id="menu-open" type="button" class="menu-btn" aria-label="Open the menu" aria-controls="side" aria-expanded="false"><span></span><span></span><span></span></button>
+      <a class="brand" href="#"><img class="mark-img" src="logo-mark.png" alt="" width="34" height="34"><span>Ulink Assist Myanmar <small>Case Management</small></span></a>
       <div class="search-wrap">
         <input id="search" type="search" placeholder="Search claim no., ticket no., policy no., member name or phone" aria-label="Search cases">
       </div>
@@ -45,7 +46,21 @@
       <button id="logout" type="button" class="btn ghost">Sign out</button>
     </header>
 
+    <div id="side-shade" class="side-shade" hidden></div>
+    <aside id="side" class="side" aria-label="Main menu">
+      <div class="side-brand"><img src="logo.png" alt="Ulink Assist Myanmar" width="64" height="64"><div><strong>Ulink Assist Myanmar</strong><span>Case Management System</span></div></div>
+      <nav id="side-nav"></nav>
+      <div class="side-foot">
+        <button id="side-collapse" type="button" class="side-link" title="Make the menu narrower or wider"><span class="ico" aria-hidden="true">&#8646;</span><span class="lbl">Collapse menu</span></button>
+        <p id="side-sync" class="side-sync"></p>
+      </div>
+    </aside>
+
     <main>
+      <section id="page-view" hidden>
+        <div class="page-head"><div><h1 id="page-title"></h1><p id="page-sub" class="muted small"></p></div></div>
+        <div id="page-body"></div>
+      </section>
       <section id="list-view">
         <div class="page-head">
           <div>

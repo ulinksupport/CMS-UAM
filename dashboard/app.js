@@ -5,7 +5,15 @@
 
   var PAGE = 50;
   // The five cards are the main filters. Closed and All sit to the side because they are used less.
-  var TABS = [['close', 'Ready to close'], ['stale', 'Quiet 60+ days'], ['closed', 'Closed'], ['all', 'All cases']];
+  var TABS = [];   // the lists that used to sit here as small buttons now live in the side menu
+  // The side menu. [key, label, icon, kind]; kind 'tab' is a case list, 'page' is its own page.
+  var MENU = [
+    ['Work queue', [['act', 'Act now', '\u26A1', 'tab'], ['turn', 'Ulink\u2019s turn', '\u21A9', 'tab'], ['open', 'Open cases', '\u25A4', 'tab']]],
+    ['Follow up', [['complaints', 'Complaints', '\u2691', 'tab'], ['unlinked', 'Links to check', '\u26D3', 'tab'], ['overdue', 'Overdue', '\u23F0', 'tab']]],
+    ['Closing', [['due', 'Due to close', '\u2713', 'page'], ['close', 'Ready to close', '\u2714', 'tab'], ['stale', 'Quiet 60+ days', '\u263E', 'tab']]],
+    ['Records', [['closed', 'Closed cases', '\u25A3', 'tab'], ['all', 'All cases', '\u2630', 'tab'], ['sent', 'Sent from the CMS', '\u2709', 'page']]],
+    ['Help', [['help', 'Shortcuts and guide', '?', 'page']]]
+  ];
   var KPIS = [['act', 'Act now'], ['turn', 'Ulink\u2019s turn'], ['open', 'Open cases'], ['complaints', 'Open complaints'], ['unlinked', 'Links to check'], ['overdue', 'Overdue in Freshdesk']];
   var ASKS = ['What is the latest on this case?', 'What is still missing, and who are we waiting for?', 'Draft a short update for the member in Burmese', 'Summarise this case in five lines for a handover'];
   var VIEWS = [['summary', 'Story'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes'], ['files', 'Files']];
@@ -103,7 +111,92 @@
   // ---------- list ----------
   function remember() { try { sessionStorage.setItem('cms_view', JSON.stringify({ tab: state.tab, sort: state.sort, insurer: state.insurer })); } catch (e) { /* optional */ } }
   function recall() { try { var v = JSON.parse(sessionStorage.getItem('cms_view') || '{}'); if (v.tab) state.tab = v.tab; state.sort = v.sort || ''; state.insurer = v.insurer || ''; } catch (e) { /* optional */ } }
-  function setTab(t) { state.tab = t; state.offset = 0; remember(); renderTabs(); loadSummary(); loadList(); }
+  function setTab(t) { state.tab = t; state.offset = 0; remember(); renderTabs(); if (location.hash && location.hash !== '#') { location.hash = ''; return; } loadSummary(); loadList(); renderMenu(); }
+
+  // ---------- side menu ----------
+  function menuOpen(on) { $('side').classList.toggle('open', on); show($('side-shade'), on); $('menu-open').setAttribute('aria-expanded', on ? 'true' : 'false'); }
+  function renderMenu() {
+    var nav = clear($('side-nav')), s = state.summary || {}, here = state.page || (state.caseId ? null : state.tab);
+    MENU.forEach(function (group) {
+      nav.appendChild(el('div', 'side-group', group[0]));
+      group[1].forEach(function (it) {
+        var b = el('button', 'side-link' + (here === it[0] ? ' current' : '')); b.type = 'button'; b.title = it[1];
+        add(b, el('span', 'ico', it[2]), el('span', 'lbl', it[1]));
+        var n = it[0] === 'due' ? state.dueCount : s[it[0]];
+        if (it[3] === 'tab' && it[0] !== 'all' && n != null || (it[0] === 'due' && n != null)) b.appendChild(el('span', 'cnt' + ((it[0] === 'act' || it[0] === 'overdue') && n > 0 ? ' hot' : ''), String(n)));
+        if (here === it[0]) b.setAttribute('aria-current', 'page');
+        b.addEventListener('click', function () { menuOpen(false); if (it[3] === 'page') location.hash = '#/' + it[0]; else setTab(it[0]); });
+        nav.appendChild(b);
+      });
+    });
+  }
+  $('menu-open').addEventListener('click', function () { menuOpen(!$('side').classList.contains('open')); });
+  $('side-shade').addEventListener('click', function () { menuOpen(false); });
+  $('side-collapse').addEventListener('click', function () {
+    var narrow = !document.body.classList.contains('side-narrow');
+    document.body.classList.toggle('side-narrow', narrow);
+    try { localStorage.setItem('cms_side', narrow ? 'narrow' : 'wide'); } catch (e) { /* optional */ }
+  });
+  try { if (localStorage.getItem('cms_side') === 'narrow') document.body.classList.add('side-narrow'); } catch (e) { /* optional */ }
+
+  // ---------- pages reached from the menu ----------
+  function table(heads, rows) {
+    var wrap = el('div', 'panel table-wrap'), t = el('table'), h = el('tr'), b = el('tbody');
+    heads.forEach(function (x) { h.appendChild(el('th', null, x)); });
+    add(t, add(el('thead'), h), b); rows.forEach(function (r) { b.appendChild(r); }); wrap.appendChild(t);
+    return wrap;
+  }
+  function pageDue(box) {
+    skeleton(box);
+    api('/due-to-close').then(function (d) {
+      if (state.page !== 'due') return;
+      clear(box); state.dueCount = (d.rows || []).length; renderMenu();
+      $('page-sub').textContent = 'Waiting for documents, third reminder sent ' + d.days + ' or more days ago, and no message from the member since. ' +
+        (d.automatic ? 'These are closed automatically.' : 'Closing is done by a person for now' + (state.me && state.me.sending ? ': open the case and use Close ticket.' : '.'));
+      if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'Nothing is due to close today.')); return; }
+      box.appendChild(table(['Member', 'Claim or ticket', 'Third reminder', 'Waiting', 'Can it be closed?'], d.rows.map(function (r) {
+        var tr = el('tr'); tr.tabIndex = 0;
+        var go = function () { if (r.case_id) location.hash = '#/case/' + r.case_id; };
+        tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') go(); });
+        var who = el('td'); add(who, el('strong', r.member_name ? '' : 'unnamed', r.member_name || 'Name not recorded'), el('small', 'block muted', r.insurer || ''));
+        var ok = el('td'); ok.appendChild(el('span', 'pill ' + (r.can_close ? 'green' : 'amber'), r.can_close ? 'Yes' : 'Fill in first: ' + r.missing));
+        add(tr, who, el('td', null, r.claim_id || 'Ticket ' + r.ticket_id), el('td', null, fmt(r.third_reminder_at)), el('td', null, Math.floor(r.days_since) + ' days'), ok);
+        return tr;
+      })));
+    }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('div', 'panel empty', 'Could not load this list. Try again in a moment.')); } });
+  }
+  function pageSent(box) {
+    skeleton(box);
+    api('/writes').then(function (d) {
+      if (state.page !== 'sent') return;
+      clear(box);
+      $('page-sub').textContent = 'Every reply, status change and test made from the CMS, with who did it and whether Freshdesk accepted it.';
+      if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'Nothing has been sent from the CMS yet.')); return; }
+      var what = { reply: 'Reply sent', status: 'Status changed', create_test: 'Test ticket created', delete_test: 'Test ticket deleted' };
+      box.appendChild(table(['When', 'Who', 'What', 'Ticket', 'Result'], d.rows.map(function (r) {
+        var tr = el('tr');
+        if (r.case_id) { tr.tabIndex = 0; tr.addEventListener('click', function () { location.hash = '#/case/' + r.case_id; }); } else tr.className = 'plain';
+        var w = el('td'); add(w, el('span', null, what[r.action] || r.action), el('small', 'block muted', r.action === 'reply' ? 'to ' + (r.to || '') + (r.files ? ', ' + r.files + ' file(s)' : '') : (r.status ? 'to ' + r.status : '')));
+        var res = el('td'); res.appendChild(el('span', 'pill ' + (r.ok ? 'green' : 'red'), r.ok ? 'Done' : 'Refused')); if (!r.ok && r.error) res.appendChild(el('small', 'block muted', r.error));
+        add(tr, el('td', null, fmt(r.at)), el('td', null, r.actor_name || r.actor), w, el('td', null, 'Ticket ' + r.ticket_id), res);
+        return tr;
+      })));
+    }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('div', 'panel empty', 'Could not load this list. Try again in a moment.')); } });
+  }
+  function pageHelp(box) {
+    clear(box); $('page-sub').textContent = 'How the lists work, and the keys that save time.';
+    var cards = [
+      ['Where to start', ['Act now: cases waiting on Ulink that are late or have an unhappy member. Work these first.', 'Ulink\u2019s turn: everything where the next step is ours.', 'Open cases: every case with a ticket still open.']],
+      ['Following up', ['Complaints: open cases that include a complaint ticket.', 'Links to check: tickets the system thinks belong together but wants a person to confirm.', 'Overdue in Freshdesk: tickets Freshdesk itself has marked overdue.']],
+      ['Closing', ['Third reminder, due to close: the third reminder went out and the member has not answered.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],
+      ['On a case', ['Story is the short version; Everything shows every email and note in full.', 'Every email appears in the Story. Lines marked Original wording were not summarised.', 'Ask about this case answers only from that case\u2019s own emails and notes.']],
+      ['Keyboard', ['/ search', 'J and K move down and up a list, Enter opens', 'On a case: J next, K previous, A ask the assistant, Esc back']]
+    ];
+    var grid = el('div', 'help-grid');
+    cards.forEach(function (c) { var p = el('div', 'panel'), ul = el('ul', 'help-list'); p.appendChild(el('h2', null, c[0])); c[1].forEach(function (x) { ul.appendChild(el('li', null, x)); }); p.appendChild(ul); grid.appendChild(p); });
+    box.appendChild(grid);
+  }
+  var PAGES = { due: ['Third reminder, due to close', pageDue], sent: ['Sent from the CMS', pageSent], help: ['Shortcuts and guide', pageHelp] };
   function renderTabs() {
     var nav = clear($('tabs'));
     TABS.forEach(function (t) {
@@ -125,6 +218,8 @@
   }
   function loadSummary() {
     return api('/summary' + (state.insurer ? '?insurer=' + encodeURIComponent(state.insurer) : '')).then(function (s) {
+      state.summary = s; renderMenu();
+      var sy = s.sync || {}; $('side-sync').textContent = 'Freshdesk synced ' + (ago(sy.last_run) || 'not yet');
       var box = clear($('kpis'));
       KPIS.forEach(function (k) {
         var b = btn('', 'kpi ' + k[0] + (state.tab === k[0] ? ' active' : ''), function () { setTab(k[0]); });
@@ -870,10 +965,13 @@
 
   // ---------- routing and refresh ----------
   function route() {
-    var m = location.hash.match(/^#\/case\/([0-9a-f-]{36})$/i);
+    var m = location.hash.match(/^#\/case\/([0-9a-f-]{36})$/i), pg = location.hash.match(/^#\/(due|sent|help)$/);
     state.caseId = m ? m[1] : null;
+    state.page = pg && !m ? pg[1] : null;
     clearTimeout(briefTimer);
-    show($('list-view'), !state.caseId); show($('case-view'), !!state.caseId);
+    show($('list-view'), !state.caseId && !state.page); show($('case-view'), !!state.caseId); show($('page-view'), !!state.page);
+    renderMenu();
+    if (state.page) { $('page-title').textContent = PAGES[state.page][0]; $('page-sub').textContent = ''; PAGES[state.page][1]($('page-body')); show($('chat'), false); show($('chat-open'), false); if (!state.summary) loadSummary(); window.scrollTo(0, 0); return; }
     show($('chat'), false); show($('chat-open'), !!state.caseId);
     if (state.caseId) { state.view = 'summary'; state.lang = 'en'; state.find = ''; state.keyOnly = false; renderStep(); loadCase(state.caseId); window.scrollTo(0, 0); }
     else { loadSummary(); loadList(); }
