@@ -151,7 +151,12 @@ const footerFor = (check, from) => {
   const f = check && check.footers && from ? check.footers[String(from).toLowerCase()] : null;
   return typeof f === 'string' && f.trim() ? f.trim() : '';
 };
-const withFooter = (text, footer) => html(text) + (footer ? `<div><br></div><div style="font-size:12px;color:#666">${html(footer)}</div>` : '');
+// One blank line at most between paragraphs, whatever was typed or pasted.
+const tidyReply = (t) => String(t).replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
+// The team ends every reply with "Thank you and Best Regards," and their own name. Added unless the reply already ends that way.
+const SIGNED = /(regards|sincerely|thank you|thanks)[ ,.!]*(\n[^\n]{0,60}){0,2}$/i;
+const signOffFor = (text, name) => (SIGNED.test(tidyReply(text)) ? '' : `Thank you and Best Regards,\n${String(name || '').trim()}`.trim());
+const withFooter = (text, signOff, footer) => html(tidyReply(text) + (signOff ? `\n\n${signOff}` : '')) + (footer ? `<div><br></div><div style="font-size:12px;color:#666">${html(footer)}</div>` : '');
 
 async function fdCompose(env, ticket, session) {
   const gate = await fdGate(env, ticket, session);
@@ -159,7 +164,7 @@ async function fdCompose(env, ticket, session) {
   const info = await fdTicket(env, ticket);
   if (info.error) return json({ ok: false, error: info.error });
   return json({ ok: true, allowed: true, test: gate.check.test, to: info.to, cc: info.cc, from: info.from, from_name: info.fromName,
-    footer: footerFor(gate.check, info.from),
+    footer: footerFor(gate.check, info.from), sign_off: `Thank you and Best Regards,\n${session.name || ''}`.trim(),
     subject: info.ticket.subject, status: info.ticket.status, statuses: gate.check.statuses || [], closed_status: gate.check.closed_status });
 }
 
@@ -208,14 +213,14 @@ async function fdReply(env, request, ticket, session) {
   let init;
   if (files.length) {
     const out = new FormData();
-    out.append('body', withFooter(text, footerFor(gate.check, info.from)));
+    out.append('body', withFooter(text, signOffFor(text, session.name), footerFor(gate.check, info.from)));
     out.append('from_email', info.from);
     if (agentId) out.append('user_id', String(agentId));
     cc.forEach((e) => out.append('cc_emails[]', e));
     files.forEach((f) => out.append('attachments[]', f, f.name || 'file'));
     init = { method: 'POST', body: out };
   } else {
-    const payload = { body: withFooter(text, footerFor(gate.check, info.from)), from_email: info.from, cc_emails: cc };
+    const payload = { body: withFooter(text, signOffFor(text, session.name), footerFor(gate.check, info.from)), from_email: info.from, cc_emails: cc };
     if (agentId) payload.user_id = agentId;
     init = { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) };
   }

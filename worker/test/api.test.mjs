@@ -207,7 +207,7 @@ test('api flow', async (t) => {
     assert.equal(compose.from, 'insurer@example.com');
     assert.equal(compose.to, 'member@example.com');
     calls = [];
-    const res = await (await worker.fetch(post('/api/tickets/555/reply', { body: 'Line <one>\nLine two', cc: ['hr@example.com'], status: 5, from: 'evil@example.com' }, { cookie }), on)).json();
+    const res = await (await worker.fetch(post('/api/tickets/555/reply', { body: 'Dear Valued Customer,\n\n\n\n\nLine <one>\nLine two', cc: ['hr@example.com'], status: 5, from: 'evil@example.com' }, { cookie }), on)).json();
     assert.equal(res.ok, true);
     assert.equal(res.status.ok, true);
     const sent = JSON.parse(calls.find((c) => c.url.endsWith('/tickets/555/reply')).body);
@@ -216,12 +216,18 @@ test('api flow', async (t) => {
     assert.deepEqual(sent.cc_emails, ['hr@example.com']);
     assert.ok(sent.body.includes('&lt;one&gt;') && !sent.body.includes('<one>'));
     assert.ok(sent.body.endsWith('Standard notice.</div></div>'));
+    assert.ok(!sent.body.includes('<div><br></div><div><br></div>'), 'no run of blank lines');
+    assert.ok(sent.body.includes('<div>Thank you and Best Regards,</div><div>'), 'sign-off added');
+
     assert.equal(compose.footer, 'Standard notice.');
     assert.equal(JSON.parse(calls.find((c) => c.method === 'PUT').body).status, 5);
     assert.equal(calls.filter((c) => c.url.endsWith('/rpc/cms_api_write_log')).length, 2);
     const bad = await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there', cc: ['not-an-address'] }, { cookie }), on);
     assert.equal(bad.status, 400);
     assert.equal((await (await worker.fetch(post('/api/tickets/555/status', { status: 77 }, { cookie }), on)).json()).ok, false);
+    await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there.\n\nBest regards,\nSomeone Else' }, { cookie }), on);
+    const signed = JSON.parse(calls.filter((c) => c.url.endsWith('/tickets/555/reply')).pop().body);
+    assert.equal(signed.body.split('egards,').length, 2, 'a reply that is already signed is not signed twice');
   });
 
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {

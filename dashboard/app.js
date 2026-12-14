@@ -498,11 +498,22 @@
       var dl = el('dl', 'compose-meta');
       add(dl, el('dt', null, 'From'), el('dd', null, (c.from_name ? c.from_name + ' ' : '') + c.from), el('dt', null, 'To'), el('dd', null, c.to));
       var cc = el('input'); cc.type = 'text'; cc.value = (c.cc || []).join(', '); cc.placeholder = 'CC, separated by commas'; cc.setAttribute('aria-label', 'CC');
-      // The team signs each reply with their own name; start the reply with that sign-off in place.
-      var signOff = 'Thank you and Best Regards,\n' + ((state.me && state.me.name) || '');
-      var start = (draft || '').replace(/\s+$/, '');
-      if (!/(regards|thank you!?|sincerely)[,!. ]*\n?.{0,40}$/i.test(start)) start = (start ? start + '\n\n' : 'Dear Valued Customer,\n\n\n\n') + signOff;
-      var body = el('textarea', 'compose-body'); body.rows = 12; body.value = start; body.setAttribute('aria-label', 'Reply text');
+      // The box holds only the greeting and the message. The sign-off and the footer are added when it is sent,
+      // and shown underneath so the agent sees exactly what the member will get.
+      var squeeze = function (t) { return String(t || '').replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\s+/, ''); };
+      var SIGNED = /(regards|sincerely|thank you|thanks)[ ,.!]*(\n[^\n]{0,60}){0,2}$/i;
+      var start = squeeze(draft).replace(/\s+$/, '') || 'Dear Valued Customer,\n\n';
+      var body = el('textarea', 'compose-body'); body.rows = 9; body.value = start; body.setAttribute('aria-label', 'Reply text'); body.placeholder = 'Write your reply here';
+      var tail = el('div', 'compose-tail'), tailSign = el('div', 'compose-sign'), tailFoot = el('div', 'compose-foot');
+      add(tail, el('div', 'compose-tail-head', 'Added automatically below your reply'), tailSign, tailFoot);
+      var showTail = function () {
+        var signed = SIGNED.test(squeeze(body.value).replace(/\s+$/, ''));
+        tailSign.textContent = signed ? '' : (c.sign_off || ''); show(tailSign, !signed && !!c.sign_off);
+        tailFoot.textContent = c.footer || ''; show(tailFoot, !!c.footer);
+        show(tail, (!signed && !!c.sign_off) || !!c.footer);
+      };
+      body.addEventListener('input', showTail);
+      body.addEventListener('blur', function () { var v = squeeze(body.value); if (v !== body.value) body.value = v; });
       var st = el('select'); st.setAttribute('aria-label', 'Status after sending');
       st.appendChild(new Option('Leave the status as it is', ''));
       (c.statuses || []).forEach(function (s) { if (Number(s.code) !== Number(c.status)) st.appendChild(new Option('Then set status: ' + s.label, s.code)); });
@@ -511,8 +522,8 @@
       var err = el('p', 'error'); err.setAttribute('role', 'alert');
       var send = btn('Review and send', 'btn primary', function () {
         err.textContent = '';
-        var text = body.value.trim();
-        if (text.length < 2) { err.textContent = 'Write the reply first.'; return; }
+        var text = squeeze(body.value).trim();
+        if (text.length < 2 || /^dear [^\n]{0,40},?$/i.test(text)) { err.textContent = 'Write the reply first.'; return; }
         if (send.getAttribute('data-sure') !== '1') {
           send.setAttribute('data-sure', '1');
           send.textContent = 'Send now to ' + c.to + (cc.value.trim() ? ' (+CC)' : '') + (files.files.length ? ' with ' + files.files.length + ' file(s)' : '');
@@ -536,10 +547,9 @@
         }).catch(function () { err.textContent = 'The reply may not have been sent: the connection dropped. Check the ticket in Freshdesk before sending again.'; send.disabled = false; send.removeAttribute('data-sure'); send.textContent = 'Review and send'; });
       });
       [body, cc, st, files].forEach(function (n) { n.addEventListener('input', function () { if (send.getAttribute('data-sure') === '1') { send.removeAttribute('data-sure'); send.textContent = 'Review and send'; } }); });
-      var foot = null;
-      if (c.footer) { foot = el('details', 'compose-footer'); add(foot, el('summary', null, 'Standard footer added below your reply'), el('div', 'event-text', c.footer)); }
-      add(box, dl, cc, body, foot, st, files, note, add(el('div', 'row'), send, btn('Cancel', 'btn tiny', renderReply)), err);
-      body.focus();
+      add(box, dl, cc, body, tail, st, files, note, add(el('div', 'row'), send, btn('Cancel', 'btn tiny', renderReply)), err);
+      showTail();
+      body.focus(); try { body.setSelectionRange(body.value.length, body.value.length); } catch (e) { /* optional */ }
     }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('p', 'muted', 'Could not reach Freshdesk just now.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); } });
   }
 
@@ -973,7 +983,7 @@
     renderMenu();
     if (state.page) { $('page-title').textContent = PAGES[state.page][0]; $('page-sub').textContent = ''; PAGES[state.page][1]($('page-body')); show($('chat'), false); show($('chat-open'), false); if (!state.summary) loadSummary(); window.scrollTo(0, 0); return; }
     show($('chat'), false); show($('chat-open'), !!state.caseId);
-    if (state.caseId) { state.view = 'summary'; state.lang = 'en'; state.find = ''; state.keyOnly = false; renderStep(); loadCase(state.caseId); window.scrollTo(0, 0); }
+    if (state.caseId) { state.view = 'summary'; state.lang = 'en'; state.find = ''; state.keyOnly = false; renderStep(); loadCase(state.caseId); window.scrollTo(0, 0); if (!state.summary) loadSummary(); }
     else { loadSummary(); loadList(); }
   }
   window.addEventListener('hashchange', route);
