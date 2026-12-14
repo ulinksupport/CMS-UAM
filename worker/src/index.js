@@ -115,7 +115,12 @@ async function fd(env, path, init = {}) {
   try { body = text ? JSON.parse(text) : null; } catch { body = null; }
   return { ok: res.ok, status: res.status, body };
 }
-const fdProblem = (r) => `Freshdesk answered ${r.status}` + (r.body && (r.body.description || r.body.message) ? `: ${String(r.body.description || r.body.message).slice(0, 200)}` : '');
+// Freshdesk's refusal in plain words, with the fields it names (for example a field that must be filled before closing).
+const fdProblem = (r) => {
+  const b = r.body || {};
+  const fields = Array.isArray(b.errors) ? b.errors.slice(0, 8).map((e) => `${e.field || 'field'}: ${String(e.message || e.code || '').slice(0, 80)}`).join('; ') : '';
+  return `Freshdesk answered ${r.status}` + (b.description || b.message ? `: ${String(b.description || b.message).slice(0, 200)}` : '') + (fields ? ` (${fields})` : '');
+};
 const html = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?/g, '\n').split('\n').map((l) => `<div>${l || '<br>'}</div>`).join('');
 
 // Who may write to this ticket, and from which mailbox a reply must go. The mailbox always comes from the ticket itself
