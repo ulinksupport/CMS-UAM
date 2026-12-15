@@ -88,7 +88,7 @@
     return fetch('/api' + path, init).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (res.status === 401 && path !== '/auth/login') { showLogin(); throw new Error('signed out'); }
-        if (!res.ok) { var e = new Error(data.error || 'request failed'); e.status = res.status; throw e; }
+        if (!res.ok) { var e = new Error(data.error || 'request failed'); e.status = res.status; e.data = data; throw e; }
         return data;
       });
     });
@@ -205,7 +205,7 @@
       ['Replying from the CMS', ['Reply on a case sends a real email through Freshdesk, and the member\u2019s answer comes back to the same ticket.', 'The From address is chosen for you: the address the last reply on that ticket came from, or the one the team uses for that kind of ticket.', 'Your sign-off and the standard footer are added below what you write. The preview shows them before you send.', 'Everything sent is listed under Sent from the CMS.']],
       ['Following up', ['Complaints: open cases that include a complaint ticket.', 'Links to check: tickets the system thinks belong together but wants a person to confirm.', 'Overdue in Freshdesk: tickets Freshdesk itself has marked overdue.']],
       ['Closing', ['Third reminder, due to close: the third reminder went out and the member has not answered.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],
-      ['On a case', ['Story is the short version; Everything shows every email and note in full.', 'Every email appears in the Story. Lines marked Original wording were not summarised.', 'Ask about this case answers only from that case\u2019s own emails and notes.']],
+      ['On a case', ['Story is the short version; Everything shows every email and note in full.', 'Other cases for this member lists the same person\u2019s other claims, complaints and NOC tickets, newest first.', 'Every email appears in the Story. Lines marked Original wording were not summarised.', 'Ask about this case answers only from that case\u2019s own emails and notes.']],
       ['Keyboard', ['/ search', 'J and K move down and up a list, Enter opens', 'On a case: J next, K previous, A ask the assistant, Esc back']]
     ];
     var grid = el('div', 'help-grid');
@@ -837,6 +837,45 @@
     });
   }
 
+  // ---------- other cases for this member ----------
+  // A complaint or NOC often names a claim that has no ticket of its own, so it stands as its own case.
+  // This card still shows the member's whole history, and lets a single follow-up ticket be moved into the right case.
+  function loadRelated(id) {
+    var box = $('related-card'); show(box, false);
+    api('/cases/' + id + '/related').then(function (r) {
+      if (state.caseId !== id) return;
+      clear(box);
+      var rows = r.rows || [], here = c0(), mine = state.data.tickets || [];
+      show(box, true);
+      add(box, add(el('div', 'panel-head'), el('h2', null, 'Other cases for this member'), rows.length ? el('span', 'pill grey', String(r.total)) : null));
+      if (!rows.length) { box.appendChild(el('p', 'muted small', r.known ? 'No other case found for this member.' : 'The member is not named on this ticket, so other cases cannot be looked up.')); return; }
+      var solo = mine.length === 1 && mine[0].role !== 'primary' ? mine[0] : null;
+      rows.forEach(function (x) {
+        var item = el('div', 'rel'), head = el('button', 'rel-open'); head.type = 'button';
+        var days = here.opened_at && x.opened_at ? Math.round((new Date(x.opened_at) - new Date(here.opened_at)) / 86400000) : null;
+        var when = days == null ? '' : days === 0 ? 'opened the same day' : Math.abs(days) + (Math.abs(days) === 1 ? ' day ' : ' days ') + (days < 0 ? 'before this one' : 'after this one');
+        add(head, el('strong', null, x.claim_id ? 'Claim ' + x.claim_id : 'Ticket ' + x.first_ticket), el('span', 'pill ' + (x.status === 'closed' ? 'green' : 'teal'), x.status_label || x.status));
+        head.addEventListener('click', function () { location.hash = '#/case/' + x.case_id; });
+        add(item, head, el('div', 'rel-meta', [x.type, x.ticket_count > 1 ? x.ticket_count + ' tickets' : '', fmt(x.opened_at), when].filter(Boolean).join(' \u00B7 ')));
+        if (x.latest) item.appendChild(el('div', 'rel-latest', x.latest));
+        var foot = el('div', 'rel-foot'); foot.appendChild(el('span', 'muted small', x.why));
+        if (solo && (x.roles || []).indexOf('primary') >= 0) {
+          var mv = btn('Move ticket ' + solo.ticket_id + ' into this case', 'linklike', function () {
+            if (mv.getAttribute('data-sure') !== '1') { mv.setAttribute('data-sure', '1'); mv.textContent = 'Click again to move ticket ' + solo.ticket_id + ' there'; return; }
+            mv.disabled = true;
+            api('/cases/' + x.case_id + '/link', { method: 'POST', body: { ticket_id: solo.ticket_id } }).then(function (res) {
+              if (res && res.ok === false) { toast(res.error || 'Could not move the ticket.'); mv.disabled = false; return; }
+              listCache = {}; caseCache = {}; toast('Ticket ' + solo.ticket_id + ' moved. Opening the case.'); location.hash = '#/case/' + x.case_id;
+            }).catch(function (e) { if (e.message !== 'signed out') { toast('Could not move the ticket.'); mv.disabled = false; } });
+          });
+          foot.appendChild(mv);
+        }
+        item.appendChild(foot); box.appendChild(item);
+      });
+      if (r.total > rows.length) box.appendChild(el('p', 'muted small', 'Showing the ' + rows.length + ' most recent of ' + r.total + '. Search the member\u2019s name for the rest.'));
+    }).catch(function () { /* the case itself is still usable without this card */ });
+  }
+
   // ---------- ask about this case ----------
   function bubble(role, text) {
     var b = el('div', 'bubble ' + role, text);
@@ -952,12 +991,14 @@
       state.data = d;
       renderCase();
       loadKnowledge();
+      loadRelated(id);
       // No brief yet (for example a closed case): ask for one, then wait for it.
       if (!d.chronology) api('/cases/' + id + '/brief', { method: 'POST' }).catch(function () {});
       state.briefTries = 0;
       pollBrief();
     }).catch(function (e) {
       if (e.message === 'signed out') return;
+      if (e.status === 404 && e.data && e.data.moved_to) { delete caseCache[id]; toast('That case was joined with another one. Opening it.'); location.hash = '#/case/' + e.data.moved_to; return; }
       toast(e.status === 404 ? 'That case no longer exists. It may have been merged into another case.' : 'Could not load the case.');
       location.hash = '';
     });

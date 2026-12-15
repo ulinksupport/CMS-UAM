@@ -411,8 +411,19 @@ export default {
       if (m && request.method === 'GET') {
         if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
         const data = await rpc(env, 'cms_api_case', { p_case: m[1] });
-        if (!data || !data.case) return json({ error: 'not_found' }, 404);
+        if (!data || !data.case) {
+          // The case may have been joined into another one: say where it went so old links still work.
+          const moved = await rpc(env, 'cms_api_case_moved', { p_case: m[1] }).catch(() => null);
+          return json({ error: 'not_found', moved_to: (moved && moved.moved_to) || null }, 404);
+        }
         return json(data);
+      }
+
+      // Every other case of the same member, newest first.
+      m = path.match(/^\/api\/cases\/([^/]+)\/related$/);
+      if (m && request.method === 'GET') {
+        if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
+        return json((await rpc(env, 'cms_api_member_cases', { p_case: m[1] })) || { total: 0, rows: [] });
       }
 
       m = path.match(/^\/api\/events\/([^/]+)$/);

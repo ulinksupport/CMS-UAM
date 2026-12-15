@@ -479,3 +479,12 @@ body.side-narrow .side-link { justify-content: center; padding: 10px 0; } body.s
 .compose-meta dd small { font-weight: 400; word-break: normal; }
 .compose-which { margin: 6px 0 4px; font-size: 12.5px; color: var(--amber); font-weight: 600; }
 .compose-ticket { margin-bottom: 8px; }
+
+/* update 21: other cases for this member */
+.rel { padding: 10px 0; border-top: 1px solid var(--line); }
+.rel:first-of-type { border-top: 0; }
+.rel-open { display: flex; align-items: center; justify-content: space-between; gap: 8px; width: 100%; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; color: var(--ink); }
+.rel-open:hover strong { color: var(--teal-2); text-decoration: underline; }
+.rel-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.rel-latest { font-size: 12.5px; color: var(--ink-2); margin-top: 4px; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.rel-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 4px; flex-wrap: wrap; }

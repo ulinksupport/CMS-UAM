@@ -272,6 +272,19 @@ test('api flow', async (t) => {
     fdTickets = {}; fdConvs = {};
   });
 
+  await t.test('member history and joined cases', async () => {
+    const id = '3dd8479b-50e9-427e-885a-526590d34262';
+    calls = [];
+    assert.equal((await worker.fetch(req(`/api/cases/${id}/related`, { headers: { cookie } }), env)).status, 200);
+    assert.ok(calls.some((c) => c.url.endsWith('/rpc/cms_api_member_cases') && JSON.parse(c.body).p_case === id));
+    assert.equal((await worker.fetch(req('/api/cases/not-a-case/related', { headers: { cookie } }), env)).status, 400);
+    assert.equal((await worker.fetch(req(`/api/cases/${id}/related`), env)).status, 401);
+    const gone = await worker.fetch(req(`/api/cases/${id}`, { headers: { cookie } }), env);
+    assert.equal(gone.status, 404);
+    assert.ok('moved_to' in (await gone.json()));
+    assert.ok(calls.some((c) => c.url.endsWith('/rpc/cms_api_case_moved')));
+  });
+
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {
     const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
     writeCheck = { allowed: true, test: false, statuses: [] };
