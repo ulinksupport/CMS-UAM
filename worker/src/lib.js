@@ -89,3 +89,20 @@ export function parseCookies(header) {
   }
   return out;
 }
+
+const lower = (s) => String(s || '').trim().toLowerCase();
+// Which address a reply goes from. Never chosen by the browser. Freshdesk records no mailbox on tickets the team
+// creates by hand, and some tickets arrive on another insurer's mailbox, so the choice follows what the team does:
+//   1. the address the team's last reply on this ticket came from,
+//   2. else the mailbox the ticket arrived on,
+//   3. else the insurer's usual address for this kind of ticket (set in the database).
+// With a rule for the insurer, steps 1 to 3 only ever return an address on that insurer's allowed list.
+export function pickMailbox({ rule, boxes, ticketBox, earlier, type }) {
+  const allowed = rule && Array.isArray(rule.allowed) ? rule.allowed.map(lower) : null;
+  const ok = (a) => !!a && boxes.has(a) && (!allowed || allowed.includes(a));
+  if (!allowed) return ticketBox ? { ...ticketBox, why: 'ticket' } : null;
+  if (ok(earlier)) return { ...boxes.get(earlier), why: 'earlier' };
+  if (ticketBox && ok(lower(ticketBox.email))) return { ...ticketBox, why: 'ticket' };
+  const usual = lower((rule.by_type && type && rule.by_type[type]) || rule.default);
+  return ok(usual) ? { ...boxes.get(usual), why: 'rule' } : null;
+}

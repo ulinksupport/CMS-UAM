@@ -8,12 +8,27 @@
   var TABS = [];   // the lists that used to sit here as small buttons now live in the side menu
   // The side menu. [key, label, icon, kind]; kind 'tab' is a case list, 'page' is its own page.
   var MENU = [
+    ['Everything', [['all', 'All cases', '\u2630', 'tab']]],
     ['Work queue', [['act', 'Act now', '\u26A1', 'tab'], ['turn', 'Ulink\u2019s turn', '\u21A9', 'tab'], ['open', 'Open cases', '\u25A4', 'tab']]],
     ['Follow up', [['complaints', 'Complaints', '\u2691', 'tab'], ['unlinked', 'Links to check', '\u26D3', 'tab'], ['overdue', 'Overdue', '\u23F0', 'tab']]],
     ['Closing', [['due', 'Due to close', '\u2713', 'page'], ['close', 'Ready to close', '\u2714', 'tab'], ['stale', 'Quiet 60+ days', '\u263E', 'tab']]],
-    ['Records', [['closed', 'Closed cases', '\u25A3', 'tab'], ['all', 'All cases', '\u2630', 'tab'], ['sent', 'Sent from the CMS', '\u2709', 'page']]],
+    ['Records', [['closed', 'Closed cases', '\u25A3', 'tab'], ['sent', 'Sent from the CMS', '\u2709', 'page']]],
     ['Help', [['help', 'Shortcuts and guide', '?', 'page']]]
   ];
+  // One line under the list title saying exactly which cases the list holds, so nobody has to guess what is left out.
+  var LISTS = {
+    all: 'Every case in the CMS, open and closed, latest activity first. Use the other lists to narrow it down.',
+    act: 'Open cases where the next step is ours and it is late or the member is unhappy. A part of Ulink\u2019s turn.',
+    turn: 'Open cases where the next step is ours. A part of Open cases.',
+    open: 'Every case that still has a ticket open in Freshdesk, whoever the next step is with.',
+    complaints: 'Open cases that include a complaint ticket.',
+    unlinked: 'Open cases where a ticket may belong with another case and a person should confirm.',
+    overdue: 'Cases with a ticket Freshdesk itself has marked overdue.',
+    close: 'Open cases the assistant reads as finished. Check, then close the ticket.',
+    stale: 'Open cases with no email or note for 60 days or more.',
+    needs_reply: 'Open cases where the last message came from outside and nobody has answered yet.',
+    closed: 'Cases where every ticket is closed in Freshdesk.'
+  };
   var KPIS = [['act', 'Act now'], ['turn', 'Ulink\u2019s turn'], ['open', 'Open cases'], ['complaints', 'Open complaints'], ['unlinked', 'Links to check'], ['overdue', 'Overdue in Freshdesk']];
   var ASKS = ['What is the latest on this case?', 'What is still missing, and who are we waiting for?', 'Draft a short update for the member in Burmese', 'Summarise this case in five lines for a handover'];
   var VIEWS = [['summary', 'Story'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes'], ['files', 'Files']];
@@ -123,7 +138,7 @@
         var b = el('button', 'side-link' + (here === it[0] ? ' current' : '')); b.type = 'button'; b.title = it[1];
         add(b, el('span', 'ico', it[2]), el('span', 'lbl', it[1]));
         var n = it[0] === 'due' ? state.dueCount : s[it[0]];
-        if (it[3] === 'tab' && it[0] !== 'all' && n != null || (it[0] === 'due' && n != null)) b.appendChild(el('span', 'cnt' + ((it[0] === 'act' || it[0] === 'overdue') && n > 0 ? ' hot' : ''), String(n)));
+        if ((it[3] === 'tab' && n != null) || (it[0] === 'due' && n != null)) b.appendChild(el('span', 'cnt' + ((it[0] === 'act' || it[0] === 'overdue') && n > 0 ? ' hot' : ''), String(n)));
         if (here === it[0]) b.setAttribute('aria-current', 'page');
         b.addEventListener('click', function () { menuOpen(false); if (it[3] === 'page') location.hash = '#/' + it[0]; else setTab(it[0]); });
         nav.appendChild(b);
@@ -186,7 +201,8 @@
   function pageHelp(box) {
     clear(box); $('page-sub').textContent = 'How the lists work, and the keys that save time.';
     var cards = [
-      ['Where to start', ['Act now: cases waiting on Ulink that are late or have an unhappy member. Work these first.', 'Ulink\u2019s turn: everything where the next step is ours.', 'Open cases: every case with a ticket still open.']],
+      ['Where to start', ['All cases: every case in one list, open and closed. Search also looks through all of them.', 'Act now: cases waiting on Ulink that are late or have an unhappy member. Work these first.', 'Ulink\u2019s turn: everything where the next step is ours. Act now is a part of it.', 'Open cases: every case with a ticket still open. Ulink\u2019s turn is a part of it.']],
+      ['Replying from the CMS', ['Reply on a case sends a real email through Freshdesk, and the member\u2019s answer comes back to the same ticket.', 'The From address is chosen for you: the address the last reply on that ticket came from, or the one the team uses for that kind of ticket.', 'Your sign-off and the standard footer are added below what you write. The preview shows them before you send.', 'Everything sent is listed under Sent from the CMS.']],
       ['Following up', ['Complaints: open cases that include a complaint ticket.', 'Links to check: tickets the system thinks belong together but wants a person to confirm.', 'Overdue in Freshdesk: tickets Freshdesk itself has marked overdue.']],
       ['Closing', ['Third reminder, due to close: the third reminder went out and the member has not answered.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],
       ['On a case', ['Story is the short version; Everything shows every email and note in full.', 'Every email appears in the Story. Lines marked Original wording were not summarised.', 'Ask about this case answers only from that case\u2019s own emails and notes.']],
@@ -241,6 +257,7 @@
         (sync.older && sync.older.done === false ? ' Older tickets are still being loaded (' + (sync.older.loaded || 0) + ' so far).' : '');
       var titles = { turn: 'Ulink\u2019s turn: cases waiting on us', close: 'Ready to close', stale: 'Open but quiet for 60 days or more', act: 'Act now: waiting on us and late', needs_reply: 'Needs reply', complaints: 'Open complaints', unlinked: 'Links to check', overdue: 'Overdue in Freshdesk', closed: 'Closed cases', all: 'All cases', open: 'Open cases' };
       $('list-title').textContent = (state.insurer ? name + ': ' : '') + (titles[state.tab] || 'Cases');
+      listWhat();
     });
   }
   function flags(r) {
@@ -254,6 +271,7 @@
     if (r.conflict || r.suggestions) td.appendChild(el('span', 'pill violet', 'Link to check')); else if (r.unlinked) td.appendChild(el('span', 'pill grey', 'Not linked'));
     return td;
   }
+  function listWhat() { $('list-what').textContent = state.q ? 'Search results from every case, open and closed.' : (LISTS[state.tab] || ''); }
   function listKey() { return [state.tab, state.sort, state.insurer, state.q, state.offset].join('|'); }
   function prefetch(id) {
     var c = caseCache[id];
@@ -299,6 +317,7 @@
     $('next').disabled = state.offset + PAGE >= state.total;
   }
   function loadList() {
+    listWhat();
     var sortable = state.tab === 'act' || state.tab === 'turn' || state.tab === 'open';
     var qs = '?tab=' + state.tab + (sortable && state.sort ? ':' + state.sort : '') + '&limit=' + PAGE + '&offset=' + state.offset;
     if (state.insurer) qs += '&insurer=' + encodeURIComponent(state.insurer);
@@ -483,8 +502,14 @@
       });
     }).catch(function (e) { if (e.message !== 'signed out') toast('Could not reach Freshdesk. Nothing was changed.'); }).then(function () { button.disabled = false; button.removeAttribute('data-sure'); button.textContent = 'Close ticket ' + ticket + ' now'; });
   }
-  function openComposer(draft) {
-    var t = liveTicket(), box = $('reply-card');
+  // A case can hold several open tickets (a claim, its complaint, its NOC), each with its own recipient and address.
+  // The reply starts on the ticket whose last message is still unanswered, and the agent can switch before writing.
+  function replyTickets() {
+    var open = state.data.tickets.filter(function (t) { return !t.is_final; });
+    return open.sort(function (a, b) { return (b.needs_reply ? 1 : 0) - (a.needs_reply ? 1 : 0) || new Date(b.latest_incoming_at || b.updated_at) - new Date(a.latest_incoming_at || a.updated_at); });
+  }
+  function openComposer(draft, ticketId) {
+    var choices = replyTickets(), t = choices.filter(function (x) { return x.ticket_id === ticketId; })[0] || choices[0] || liveTicket(), box = $('reply-card');
     if (!t) return;
     show(box, true); clear(box);
     add(box, el('h2', null, 'Reply from the CMS'));
@@ -492,11 +517,20 @@
     var caseId = state.caseId;
     api('/tickets/' + t.ticket_id + '/compose').then(function (c) {
       if (state.caseId !== caseId) return;
-      clear(box); add(box, el('h2', null, 'Reply on ticket ' + t.ticket_id));
+      clear(box); add(box, el('h2', null, 'Reply on ticket ' + t.ticket_id + (t.type ? ' (' + t.type + ')' : '')));
+      if (choices.length > 1) {
+        var pick = el('select', 'compose-ticket'); pick.setAttribute('aria-label', 'Which ticket to reply on');
+        choices.forEach(function (x) { var o = new Option('Ticket ' + x.ticket_id + (x.type ? ' \u00B7 ' + x.type : '') + (x.needs_reply ? ' \u00B7 waiting for our reply' : ''), x.ticket_id); o.selected = x.ticket_id === t.ticket_id; pick.appendChild(o); });
+        pick.addEventListener('change', function () { openComposer(draft, Number(pick.value)); });
+        add(box, el('p', 'compose-which', 'This case has ' + choices.length + ' open tickets. The reply goes on the one chosen here, to that ticket\u2019s own recipient.'), pick);
+      }
       if (!c || !c.allowed) { box.appendChild(el('p', 'muted', (c && c.error) || 'Sending from the CMS is not switched on for this ticket.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); return; }
-      if (!c.from || !c.to) { box.appendChild(el('p', 'muted', !c.to ? 'This ticket has no requester email address, so there is nobody to send to.' : 'Freshdesk does not say which mailbox this ticket belongs to. Send this one from Freshdesk.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); return; }
-      var dl = el('dl', 'compose-meta');
-      add(dl, el('dt', null, 'From'), el('dd', null, (c.from_name ? c.from_name + ' ' : '') + c.from), el('dt', null, 'To'), el('dd', null, c.to));
+      if (!c.from || !c.to) { box.appendChild(el('p', 'muted', !c.to ? 'This ticket has no requester email address, so there is nobody to send to.' : 'The CMS could not work out which address this reply should come from. Send this one from Freshdesk and tell IT the ticket number.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); return; }
+      var dl = el('dl', 'compose-meta'), fromDd = el('dd', null, (c.from_name ? c.from_name + ' ' : '') + c.from);
+      // Say why this address, so the agent can see it is the one the team uses for this ticket.
+      var why = { earlier: 'the address the last reply on this ticket came from', ticket: 'the mailbox this ticket arrived on', rule: 'the address the team uses for ' + (c.ticket_type ? c.ticket_type + ' tickets' : 'this insurer') };
+      if (why[c.from_why]) fromDd.appendChild(el('small', 'block muted', why[c.from_why].charAt(0).toUpperCase() + why[c.from_why].slice(1) + '.'));
+      add(dl, el('dt', null, 'From'), fromDd, el('dt', null, 'To'), el('dd', null, c.to));
       var cc = el('input'); cc.type = 'text'; cc.value = (c.cc || []).join(', '); cc.placeholder = 'CC, separated by commas'; cc.setAttribute('aria-label', 'CC');
       // The box holds only the greeting and the message. The sign-off and the footer are added when it is sent,
       // and shown underneath so the agent sees exactly what the member will get.

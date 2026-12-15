@@ -1,12 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import worker from '../src/index.js';
-import { hashPassword } from '../src/lib.js';
+import { hashPassword, pickMailbox } from '../src/lib.js';
 
 const env = { SUPABASE_URL: 'https://db.example', SUPABASE_SERVICE_KEY: 'k', SESSION_SECRET: 's3cret', ALLOWED_ORIGIN: 'https://cms.example' };
 let calls = [];
 let agent;
 let writeCheck = { allowed: false };
+let fdTickets = {};
+let fdConvs = {};
 let chatStart = { ok: true, model: 'm', messages: [{ role: 'user', content: 'q' }] };
 
 function mockDb() {
@@ -21,9 +23,14 @@ function mockDb() {
     if (u.includes('.freshdesk.com/api/v2/tickets/123456/conversations')) {
       return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [{ name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' }] }]), { status: 200 });
     }
-    if (u.endsWith('/rpc/cms_api_write_check')) return new Response(JSON.stringify(writeCheck), { status: 200 });
+    if (u.endsWith('/rpc/cms_api_write_check_v2')) return new Response(JSON.stringify(writeCheck), { status: 200 });
     if (u.includes('.freshdesk.com/api/v2/tickets/555?include=requester')) return new Response(JSON.stringify({ id: 555, subject: 'Test', status: 2, email_config_id: 9, cc_emails: ['hr@example.com'], requester: { email: 'member@example.com' } }), { status: 200 });
-    if (u.includes('.freshdesk.com/api/v2/email_configs/9')) return new Response(JSON.stringify({ id: 9, name: 'Insurer', reply_email: 'insurer@example.com' }), { status: 200 });
+    if (u.includes('.freshdesk.com/api/v2/email_configs?per_page=100')) return new Response(JSON.stringify([
+      { id: 9, name: 'Insurer', reply_email: 'insurer@example.com', active: true }, { id: 10, name: 'noc@example.com', reply_email: 'noc@example.com', active: true },
+      { id: 11, name: 'Shared', reply_email: 'shared@example.com', active: true }, { id: 12, name: 'Other insurer', reply_email: 'other@example.com', active: true }]), { status: 200 });
+    if (u.includes('.freshdesk.com/api/v2/tickets/555/conversations')) return new Response('[]', { status: 200 });
+    { const m = u.match(/freshdesk\.com\/api\/v2\/tickets\/(\d+)(\?include=requester|\/conversations\?per_page=100)$/);
+      if (m && fdTickets[m[1]]) return new Response(JSON.stringify(m[2].startsWith('?') ? fdTickets[m[1]] : (fdConvs[m[1]] || [])), { status: 200 }); }
     if (u.includes('.freshdesk.com/api/v2/agents?email=')) return new Response(JSON.stringify([{ id: 42 }]), { status: 200 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555/reply')) return new Response(JSON.stringify({ id: 900, from_email: 'insurer@example.com', to_emails: ['member@example.com'] }), { status: 201 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555') && init.method === 'PUT') return new Response(JSON.stringify({ id: 555, status: 5 }), { status: 200 });
@@ -228,6 +235,41 @@ test('api flow', async (t) => {
     await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there.\n\nBest regards,\nSomeone Else' }, { cookie }), on);
     const signed = JSON.parse(calls.filter((c) => c.url.endsWith('/tickets/555/reply')).pop().body);
     assert.equal(signed.body.split('egards,').length, 2, 'a reply that is already signed is not signed twice');
+  });
+
+  await t.test('the reply address follows the team: last reply, then the ticket mailbox, then the insurer rule', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    const rule = { allowed: ['Insurer@example.com', 'noc@example.com'], default: 'insurer@example.com', by_type: { NOC: 'noc@example.com' }, footer: 'Insurer notice.' };
+    writeCheck = { allowed: true, test: false, statuses: [], closed_status: 5, status_code: 2, mailbox_rule: rule, footers: { 'shared@example.com': 'Shared notice.' } };
+    const base = { subject: 'S', status: 2, cc_emails: [], requester: { email: 'member@example.com' } };
+    fdTickets = {
+      601: { ...base, id: 601, type: 'NOC', email_config_id: null },             // made by hand, never answered: the usual NOC address
+      602: { ...base, id: 602, type: 'LOG', email_config_id: null },             // made by hand: the insurer's usual address
+      603: { ...base, id: 603, type: 'Complaints', email_config_id: 11 },        // arrived on the shared mailbox: still the insurer's address
+      604: { ...base, id: 604, type: 'Complaints', email_config_id: null },      // the team already answered from the NOC address
+      605: { ...base, id: 605, type: 'LOG', email_config_id: 9 },                // someone once answered from another insurer's address: ignored
+      606: { ...base, id: 606, type: 'NOC', email_config_id: 9 },                // arrived on the insurer mailbox: stays there
+    };
+    fdConvs = {
+      604: [{ incoming: false, private: false, from_email: '"Insurer" <insurer@example.com>' }, { incoming: true, private: false, from_email: 'member@example.com' }, { incoming: false, private: false, from_email: 'noc@example.com' }, { incoming: false, private: true, from_email: null }],
+      605: [{ incoming: false, private: false, from_email: '"Other" <other@example.com>' }],
+    };
+    const want = { 601: ['noc@example.com', 'rule'], 602: ['insurer@example.com', 'rule'], 603: ['insurer@example.com', 'rule'], 604: ['noc@example.com', 'earlier'], 605: ['insurer@example.com', 'ticket'], 606: ['insurer@example.com', 'ticket'] };
+    for (const id of Object.keys(want)) {
+      const c = await (await worker.fetch(req(`/api/tickets/${id}/compose`, { headers: { cookie } }), on)).json();
+      assert.deepEqual([c.from, c.from_why], want[id], `ticket ${id}`);
+      assert.equal(c.footer, 'Insurer notice.', 'the footer follows the insurer, not the mailbox');
+    }
+    // No address on the allowed list exists in Freshdesk: nothing is sent.
+    writeCheck = { ...writeCheck, mailbox_rule: { allowed: ['gone@example.com'], default: 'gone@example.com' } };
+    assert.equal((await (await worker.fetch(req('/api/tickets/602/compose', { headers: { cookie } }), on)).json()).from, null);
+    calls = [];
+    const no = await (await worker.fetch(post('/api/tickets/602/reply', { body: 'Hello there' }, { cookie }), on)).json();
+    assert.equal(no.ok, false);
+    assert.ok(!calls.some((c) => c.url.endsWith('/reply')));
+    // Without a rule for the insurer the ticket's own mailbox is used, and a hand-made ticket has none.
+    assert.equal(pickMailbox({ rule: null, boxes: new Map(), ticketBox: null, earlier: 'insurer@example.com', type: 'LOG' }), null);
+    fdTickets = {}; fdConvs = {};
   });
 
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {

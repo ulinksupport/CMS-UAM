@@ -2,12 +2,12 @@
 
 One place where a Myanmar agent opens a case and sees every Freshdesk ticket, email and note for it in time order. Viber conversations join the same timeline once the Viber bot is live.
 
-The CMS only reads. Replies are still sent from Freshdesk.
+Agents can also reply from a case, change a ticket's status and close it. These go through the Worker to Freshdesk, are switched on in the database (`cms_sync_state`, key `write_settings`) and are all logged in `cms_fd_writes` (the "Sent from the CMS" page). The reply address is never chosen by the browser: it follows the insurer's rule in `write_settings.mailboxes`. Tickets left without an answer 7 days after the third reminder are closed by n8n "[LIVE] MM CMS - 3 - Close Tickets After Third Reminder".
 
 ## How it fits together
 
 ```
-Freshdesk (read only) --> n8n "[DEV] MM CMS - 1 - Freshdesk Sync" --> Supabase MyanmarDB (cms_ tables)
+Freshdesk -------------> n8n "[DEV] MM CMS - 1 - Freshdesk Sync" --> Supabase MyanmarDB (cms_ tables)
                                                                           ^
 Agent's browser --> dashboard (Vercel) --> /api --> Worker (Cloudflare) --+
 ```
@@ -18,7 +18,7 @@ Agent's browser --> dashboard (Vercel) --> /api --> Worker (Cloudflare) --+
 | `worker/` | API: checks the agent's login, then calls the `cms_api_*` database functions |
 | `docs/` | Notes for whoever maintains this |
 
-The database tables and functions were created as Supabase migrations in MyanmarDB (names start with `cms_`). They are not copied into this repo yet.
+The database tables and functions were created as Supabase migrations in MyanmarDB (names start with `cms_`). Most are copied into `supabase/migrations/`; the first tables and the linking functions as changed on 13 Dec are live only.
 
 ## Login
 
