@@ -187,6 +187,7 @@ const withFooter = (text, signOff, footer) => html(tidyReply(text) + (signOff ? 
 async function fdCompose(env, ticket, session) {
   const gate = await fdGate(env, ticket, session);
   if (gate.stop) return gate.stop;
+  if (gate.check.no_reply_reason) return json({ ok: false, allowed: true, no_reply: true, error: gate.check.no_reply_reason, status: gate.check.status_code, statuses: gate.check.statuses || [], closed_status: gate.check.closed_status });
   const info = await fdTicket(env, ticket, gate.check);
   if (info.error) return json({ ok: false, error: info.error });
   return json({ ok: true, allowed: true, test: gate.check.test, to: info.to, cc: info.cc, from: info.from, from_name: info.fromName, from_why: info.fromWhy,
@@ -247,6 +248,7 @@ async function fdReply(env, request, ticket, session) {
   if (cc.length > 10 || cc.some((e) => !EMAIL.test(e))) return json({ ok: false, error: 'One of the CC addresses is not a valid email address.' }, 400);
   if (files.length > MAX_FILES || files.reduce((n, f) => n + f.size, 0) > MAX_FILE_BYTES) return json({ ok: false, error: 'Attach at most 5 files and 10 MB in total.' }, 400);
 
+  if (gate.check.no_reply_reason) return json({ ok: false, error: gate.check.no_reply_reason });
   const info = await fdTicket(env, ticket, gate.check);
   if (info.error) return json({ ok: false, error: info.error });
   if (!info.to) return json({ ok: false, error: 'This ticket has no requester email address in Freshdesk, so there is nobody to send to.' });

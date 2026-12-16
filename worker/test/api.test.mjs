@@ -309,6 +309,17 @@ test('api flow', async (t) => {
     assert.equal((await worker.fetch(post('/api/tickets/555/note', { body: 'x y' }), on)).status, 401);
   });
 
+  await t.test('no email reply is offered or sent on a provider-portal notice', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    writeCheck = { allowed: true, test: false, statuses: [], closed_status: 5, no_reply_reason: 'Portal notice.' };
+    calls = [];
+    const c = await (await worker.fetch(req('/api/tickets/555/compose', { headers: { cookie } }), on)).json();
+    assert.equal(c.ok, false); assert.equal(c.no_reply, true); assert.equal(c.error, 'Portal notice.');
+    const r = await (await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there' }, { cookie }), on)).json();
+    assert.equal(r.ok, false);
+    assert.ok(!calls.some((x) => x.url.includes('freshdesk.com')));
+  });
+
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {
     const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
     writeCheck = { allowed: true, test: false, statuses: [] };

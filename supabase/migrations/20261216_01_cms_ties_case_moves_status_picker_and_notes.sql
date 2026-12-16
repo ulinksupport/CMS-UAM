@@ -114,3 +114,19 @@ begin
   if n <> d then execute n; end if;
 end
 $do$;
+
+-- 6. "P.Portal ..." tickets are notices from Ulink's own provider portal (sender @ulink.clinic). The team has never
+--    answered one by email (0 of 89), so the CMS does not offer to. Notes and status changes still work on them.
+do $do$
+declare d text;
+begin
+  d := pg_get_functiondef('public.cms_api_write_check_v2(bigint,text,text)'::regprocedure);
+  if position('no_reply_reason' in d) > 0 then return; end if;
+  execute replace(d, '''in_cms'', exists (select 1 from k),',
+    '''in_cms'', exists (select 1 from k),' || E'\n' ||
+    '    ''no_reply_reason'', (select ''This ticket is a notice from the provider portal, which the team does not answer by email. Add an internal note instead.'' from k where k.ticket_type like ''P.Portal%''),');
+end
+$do$;
+
+-- 7. Internal notes were tested on a test ticket on 16 Dec and switched on for the team.
+update public.cms_sync_state set value = jsonb_set(value, '{notes_enabled}', 'true'::jsonb, true), updated_at = now() where key = 'write_settings';

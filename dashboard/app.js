@@ -589,7 +589,9 @@
 
   function renderReply() {
     var box = $('reply-card'), r = (guidance().suggested_replies || [])[0];
-    var canSend = !!(state.me && state.me.sending && state.data && liveTicket() && c0().status !== 'closed');
+    // Notices from the provider portal are never answered by email, so no reply is offered on them.
+    var portal = !!(liveTicket() && /^P\.Portal/.test(liveTicket().type || ''));
+    var canSend = !!(state.me && state.me.sending && state.data && liveTicket() && c0().status !== 'closed' && !portal);
     show(box, !!(r && r.body) || canSend);
     if (!(r && r.body)) {
       if (canSend) { clear(box); add(box, el('h2', null, 'Reply'), add(el('div', 'row'), btn('Write a reply from here', 'btn primary tiny', function () { openComposer(''); }))); }
@@ -601,7 +603,7 @@
     box.appendChild(el('div', 'reply', r.body));
     add(box, add(el('div', 'row'), canSend ? btn('Edit and send from here', 'btn primary tiny', function () { openComposer(r.body); }) : null, btn('Copy reply', canSend ? 'btn tiny' : 'btn primary tiny', function () { copy(r.body, 'Reply copied. Paste it into Freshdesk and check it before sending.'); }), (function () {
       var live = state.data.tickets.filter(function (t) { return !t.is_final && t.web_url && /^https:\/\/[a-z0-9-]+\.freshdesk\.com\//.test(t.web_url); }).pop();
-      if (!live) return el('span', 'muted small', 'Sent from Freshdesk, not from here.');
+      if (!live) return canSend ? null : el('span', 'muted small', 'Sent from Freshdesk, not from here.');
       return btn('Copy and open ticket ' + live.ticket_id, 'btn tiny', function () { copy(r.body, 'Reply copied. Paste it into the Freshdesk reply box and check it before sending.'); window.open(live.web_url, '_blank', 'noopener'); });
     }())));
   }
