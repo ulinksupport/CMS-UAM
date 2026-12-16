@@ -114,6 +114,15 @@
             <div id="steps-card" class="panel"></div>
             <div id="reply-card" class="panel"></div>
             <div id="docs-card" class="panel"></div>
+            <details id="note-card" class="panel fold" hidden>
+              <summary>Add an internal note</summary>
+              <p class="muted small">Saved on the ticket in Freshdesk as a private note. The member does not see it and no email is sent. Your name is added.</p>
+              <form id="note-form" class="link-form">
+                <select id="note-ticket" aria-label="Which ticket the note goes on"></select>
+                <textarea id="note-body" rows="3" maxlength="5000" placeholder="For example: documents complete, passed to JD2." required></textarea>
+                <div class="inline"><button type="submit" class="btn">Save note</button><span id="note-state" class="muted small"></span></div>
+              </form>
+            </details>
             <div class="panel">
               <h2>Tickets in this case</h2>
               <div id="tickets"></div>

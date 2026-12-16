@@ -202,6 +202,27 @@ async function fdSetStatus(env, ticket, status, session, check) {
   return r.ok ? { ok: true, status } : { ok: false, error: fdProblem(r) };
 }
 
+// An internal note on a ticket. Private: the member never sees it and no email is sent.
+// The team signs its notes with the writer's name, so the CMS adds it.
+async function fdNote(env, request, ticket, session) {
+  const gate = await fdGate(env, ticket, session);
+  if (gate.stop) return gate.stop;
+  if (!gate.check.notes) return json({ ok: false, error: 'Adding notes from the CMS is not switched on yet.' });
+  const b = await request.json().catch(() => ({}));
+  const text = tidyReply(String(b.body || ''));
+  if (text.length < 2 || text.length > 5000) return json({ ok: false, error: 'Write the note first (up to 5,000 characters).' }, 400);
+  let agentId = null;
+  if (gate.check.reply_agent_email) {
+    const a = await fd(env, `/agents?email=${encodeURIComponent(gate.check.reply_agent_email)}`);
+    if (a.ok && Array.isArray(a.body) && a.body[0] && a.body[0].id) agentId = a.body[0].id;
+  }
+  const payload = { body: html(text + `\n\nby ${String(session.name || session.email).trim()} (from the CMS)`), private: true };
+  if (agentId) payload.user_id = agentId;
+  const r = await fd(env, `/tickets/${ticket}/notes`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+  await fdLog(env, ticket, session.email, 'note', { length: text.length, note_id: r.ok && r.body ? r.body.id : null }, r.ok, r.ok ? null : fdProblem(r));
+  return json(r.ok ? { ok: true } : { ok: false, error: fdProblem(r) });
+}
+
 async function fdReply(env, request, ticket, session) {
   const gate = await fdGate(env, ticket, session);
   if (gate.stop) return gate.stop;
@@ -388,8 +409,9 @@ export default {
       if (path === '/api/me' && request.method === 'GET') {
         // "sending" tells the dashboard whether to offer replying and status changes from the CMS.
         let sending = false;
-        if (env.FRESHDESK_API_KEY) sending = await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => !!(c && c.enabled)).catch(() => false);
-        return json({ name: session.name, role: session.role, email: session.email, sending });
+        let notes = false;
+        if (env.FRESHDESK_API_KEY) await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => { sending = !!(c && c.enabled); notes = sending && !!(c && c.notes); }).catch(() => {});
+        return json({ name: session.name, role: session.role, email: session.email, sending, notes });
       }
 
       if (path === '/api/summary' && request.method === 'GET') {
@@ -549,6 +571,9 @@ export default {
 
       m = path.match(/^\/api\/tickets\/(\d{1,12})\/reply$/);
       if (m && request.method === 'POST') return await fdReply(env, request, Number(m[1]), session);
+
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/note$/);
+      if (m && request.method === 'POST') return await fdNote(env, request, Number(m[1]), session);
 
       m = path.match(/^\/api\/tickets\/(\d{1,12})\/status$/);
       if (m && request.method === 'POST') {

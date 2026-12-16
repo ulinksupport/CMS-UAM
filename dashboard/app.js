@@ -202,7 +202,7 @@
     clear(box); $('page-sub').textContent = 'How the lists work, and the keys that save time.';
     var cards = [
       ['Where to start', ['All cases: every case in one list, open and closed. Search also looks through all of them.', 'Act now: cases waiting on Ulink that are late or have an unhappy member. Work these first.', 'Ulink\u2019s turn: everything where the next step is ours. Act now is a part of it.', 'Open cases: every case with a ticket still open. Ulink\u2019s turn is a part of it.']],
-      ['Replying from the CMS', ['Reply on a case sends a real email through Freshdesk, and the member\u2019s answer comes back to the same ticket.', 'The From address is chosen for you: the address the last reply on that ticket came from, or the one the team uses for that kind of ticket.', 'Your sign-off and the standard footer are added below what you write. The preview shows them before you send.', 'Everything sent is listed under Sent from the CMS.']],
+      ['Replying from the CMS', ['Add an internal note saves a private note on the ticket, signed with your name. The member never sees it.', 'Reply on a case sends a real email through Freshdesk, and the member\u2019s answer comes back to the same ticket.', 'The From address is chosen for you: the address the last reply on that ticket came from, or the one the team uses for that kind of ticket.', 'Your sign-off and the standard footer are added below what you write. The preview shows them before you send.', 'Everything sent is listed under Sent from the CMS.']],
       ['Following up', ['Complaints: open cases that include a complaint ticket.', 'Links to check: tickets the system thinks belong together but wants a person to confirm.', 'Overdue in Freshdesk: tickets Freshdesk itself has marked overdue.']],
       ['Closing', ['Third reminder, due to close: the third reminder went out and the member has not answered.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],
       ['On a case', ['Story is the short version; Everything shows every email and note in full.', 'Other cases for this member lists the same person\u2019s other claims, complaints and NOC tickets, newest first.', 'Every email appears in the Story. Lines marked Original wording were not summarised.', 'Ask about this case answers only from that case\u2019s own emails and notes.']],
@@ -837,6 +837,31 @@
     });
   }
 
+  // ---------- internal note ----------
+  // The team's most frequent step in Freshdesk. Any ticket of the case can take a note; open tickets come first.
+  function renderNote() {
+    var box = $('note-card'), on = !!(state.me && state.me.notes && state.data && (state.data.tickets || []).length);
+    show(box, on);
+    if (!on) return;
+    var sel = clear($('note-ticket')), list = state.data.tickets.slice().sort(function (a, b) { return (a.is_final ? 1 : 0) - (b.is_final ? 1 : 0) || new Date(b.updated_at) - new Date(a.updated_at); });
+    list.forEach(function (t) { sel.appendChild(new Option('Ticket ' + t.ticket_id + (t.type ? ' \u00B7 ' + t.type : '') + (t.is_final ? ' \u00B7 closed' : ''), t.ticket_id)); });
+    show(sel, list.length > 1);
+    $('note-state').textContent = '';
+  }
+  $('note-form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var text = $('note-body').value.trim(), ticket = Number($('note-ticket').value), b = $('note-form').querySelector('button'), id = state.caseId;
+    if (text.length < 2 || !ticket || b.disabled) return;
+    b.disabled = true; $('note-state').textContent = 'Saving\u2026';
+    api('/tickets/' + ticket + '/note', { method: 'POST', body: { body: text } }).then(function (r) {
+      b.disabled = false;
+      if (!r || r.ok === false) { $('note-state').textContent = ''; toast((r && r.error) || 'The note was not saved.'); return; }
+      $('note-body').value = ''; $('note-state').textContent = 'Saved on ticket ' + ticket + '. It joins the history here within two minutes.';
+      toast('Note saved on ticket ' + ticket + '.');
+      setTimeout(function () { if (state.caseId === id) { delete caseCache[id]; loadCase(id); } }, 100000);
+    }).catch(function (e) { b.disabled = false; $('note-state').textContent = ''; if (e.message !== 'signed out') toast('The note was not saved. Check the connection and try again.'); });
+  });
+
   // ---------- other cases for this member ----------
   // A complaint or NOC often names a claim that has no ticket of its own, so it stands as its own case.
   // This card still shows the member's whole history, and lets a single follow-up ticket be moved into the right case.
@@ -990,6 +1015,7 @@
       caseCache[id] = { at: Date.now(), data: d };
       state.data = d;
       renderCase();
+      renderNote();
       loadKnowledge();
       loadRelated(id);
       // No brief yet (for example a closed case): ask for one, then wait for it.

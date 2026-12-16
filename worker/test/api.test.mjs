@@ -32,6 +32,7 @@ function mockDb() {
     { const m = u.match(/freshdesk\.com\/api\/v2\/tickets\/(\d+)(\?include=requester|\/conversations\?per_page=100)$/);
       if (m && fdTickets[m[1]]) return new Response(JSON.stringify(m[2].startsWith('?') ? fdTickets[m[1]] : (fdConvs[m[1]] || [])), { status: 200 }); }
     if (u.includes('.freshdesk.com/api/v2/agents?email=')) return new Response(JSON.stringify([{ id: 42 }]), { status: 200 });
+    if (u.endsWith('.freshdesk.com/api/v2/tickets/555/notes')) return new Response(JSON.stringify({ id: 901, private: true }), { status: 201 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555/reply')) return new Response(JSON.stringify({ id: 900, from_email: 'insurer@example.com', to_emails: ['member@example.com'] }), { status: 201 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555') && init.method === 'PUT') return new Response(JSON.stringify({ id: 555, status: 5 }), { status: 200 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555') && init.method === 'DELETE') return new Response(null, { status: 204 });
@@ -283,6 +284,29 @@ test('api flow', async (t) => {
     assert.equal(gone.status, 404);
     assert.ok('moved_to' in (await gone.json()));
     assert.ok(calls.some((c) => c.url.endsWith('/rpc/cms_api_case_moved')));
+  });
+
+  await t.test('an internal note is private, signed, logged, and off until switched on', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    writeCheck = { allowed: true, test: false, notes: false, statuses: [], closed_status: 5, reply_agent_email: 'shared@example.com' };
+    calls = [];
+    const off = await (await worker.fetch(post('/api/tickets/555/note', { body: 'Documents complete.' }, { cookie }), on)).json();
+    assert.equal(off.ok, false);
+    assert.ok(!calls.some((c) => c.url.endsWith('/tickets/555/notes')));
+    writeCheck = { ...writeCheck, notes: true };
+    assert.equal((await worker.fetch(post('/api/tickets/555/note', { body: ' ' }, { cookie }), on)).status, 400);
+    calls = [];
+    const ok = await (await worker.fetch(post('/api/tickets/555/note', { body: 'Documents <complete>.\n\n\n\nPassed to JD2.' }, { cookie }), on)).json();
+    assert.equal(ok.ok, true);
+    const sent = JSON.parse(calls.find((c) => c.url.endsWith('/tickets/555/notes')).body);
+    assert.equal(sent.private, true);
+    assert.equal(sent.user_id, 42);
+    assert.ok(sent.body.includes('Documents &lt;complete&gt;.') && sent.body.includes('(from the CMS)') && !sent.body.includes('<br></div><div><br></div><div><br>'));
+    assert.ok(!('notify_emails' in sent));
+    const log = JSON.parse(calls.find((c) => c.url.endsWith('/rpc/cms_api_write_log')).body);
+    assert.equal(log.p_action, 'note');
+    assert.equal(log.p_ok, true);
+    assert.equal((await worker.fetch(post('/api/tickets/555/note', { body: 'x y' }), on)).status, 401);
   });
 
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {
