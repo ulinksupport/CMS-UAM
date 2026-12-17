@@ -224,6 +224,33 @@ async function fdNote(env, request, ticket, session) {
   return json(r.ok ? { ok: true } : { ok: false, error: fdProblem(r) });
 }
 
+// The five fields Freshdesk requires before a ticket can be closed. Nothing else on a ticket can be changed from here.
+const CLOSING_FIELDS = {
+  cf_policy_number: (v) => (typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 60 ? v.trim() : undefined),
+  cf_console_barcode: (v) => (typeof v === 'string' && v.trim().length >= 1 && v.trim().length <= 60 ? v.trim() : undefined),
+  cf_no_of_documents: (v) => (/^\d{1,3}$/.test(String(v).trim()) ? Number(String(v).trim()) : undefined),
+  cf_claim_submitted_date: (v) => { const t = String(v || '').trim(); if (!/^20\d\d-\d\d-\d\d$/.test(t)) return undefined; const d = new Date(t + 'T00:00:00Z'); return !isNaN(d) && d.toISOString().slice(0, 10) === t && d.getTime() <= Date.now() + 86400000 ? t : undefined; },
+  cf_dental_or_vision: (v) => (['Dental Claim', 'Vision Claim', 'None'].includes(v) ? v : undefined),
+};
+async function fdFields(env, request, ticket, session) {
+  const gate = await fdGate(env, ticket, session);
+  if (gate.stop) return gate.stop;
+  if (!gate.check.fields) return json({ ok: false, error: 'Filling in ticket fields from the CMS is not switched on yet.' });
+  const b = await request.json().catch(() => ({}));
+  const given = b && typeof b.fields === 'object' && b.fields ? b.fields : {};
+  const clean = {};
+  for (const key of Object.keys(given)) {
+    if (!CLOSING_FIELDS[key]) return json({ ok: false, error: 'That field cannot be changed from the CMS.' }, 400);
+    const v = CLOSING_FIELDS[key](given[key]);
+    if (v === undefined) return json({ ok: false, error: 'One of the values is not in the form Freshdesk accepts. Check the date and the number.' }, 400);
+    clean[key] = v;
+  }
+  if (!Object.keys(clean).length) return json({ ok: false, error: 'Nothing to save.' }, 400);
+  const r = await fd(env, `/tickets/${ticket}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ custom_fields: clean }) });
+  await fdLog(env, ticket, session.email, 'fields', { fields: Object.keys(clean) }, r.ok, r.ok ? null : fdProblem(r));
+  return json(r.ok ? { ok: true } : { ok: false, error: fdProblem(r) });
+}
+
 async function fdReply(env, request, ticket, session) {
   const gate = await fdGate(env, ticket, session);
   if (gate.stop) return gate.stop;
@@ -411,9 +438,9 @@ export default {
       if (path === '/api/me' && request.method === 'GET') {
         // "sending" tells the dashboard whether to offer replying and status changes from the CMS.
         let sending = false;
-        let notes = false;
-        if (env.FRESHDESK_API_KEY) await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => { sending = !!(c && c.enabled); notes = sending && !!(c && c.notes); }).catch(() => {});
-        return json({ name: session.name, role: session.role, email: session.email, sending, notes });
+        let notes = false; let fields = false;
+        if (env.FRESHDESK_API_KEY) await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => { sending = !!(c && c.enabled); notes = sending && !!(c && c.notes); fields = sending && !!(c && c.fields); }).catch(() => {});
+        return json({ name: session.name, role: session.role, email: session.email, sending, notes, fields });
       }
 
       if (path === '/api/summary' && request.method === 'GET') {
@@ -576,6 +603,9 @@ export default {
 
       m = path.match(/^\/api\/tickets\/(\d{1,12})\/note$/);
       if (m && request.method === 'POST') return await fdNote(env, request, Number(m[1]), session);
+
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/fields$/);
+      if (m && request.method === 'POST') return await fdFields(env, request, Number(m[1]), session);
 
       m = path.match(/^\/api\/tickets\/(\d{1,12})\/status$/);
       if (m && request.method === 'POST') {

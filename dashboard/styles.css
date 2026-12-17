@@ -604,3 +604,13 @@ textarea:focus, main input:focus, main select:focus, .login-card input:focus { o
 }
 /* the brand already sits at the top of the menu on wide screens */
 @media (min-width: 1101px) { .top .brand { display: none; } .top { padding-left: 16px; } }
+
+/* update 24: fill in the closing fields on the Due to close page */
+tr.due-form, tr.due-form:hover { cursor: default; background: #f7fbfb; box-shadow: inset 3px 0 0 var(--accent); animation: rise .2s var(--ease) both; }
+.due-fields { display: flex; flex-wrap: wrap; align-items: end; gap: 12px 14px; }
+.due-fields label { display: grid; gap: 4px; font-size: 12px; font-weight: 600; color: var(--ink-2); min-width: 170px; }
+td .btn.tiny { margin-left: 6px; }
+/* Tables on the Due to close and Sent pages keep every column; the column rules above are for the case list only. */
+.page-wrap { overflow-x: auto; }
+.page-table th:nth-child(n), .page-table td:nth-child(n) { display: table-cell; width: auto; }
+@media (max-width: 680px) { .page-table th:nth-child(3), .page-table td:nth-child(3) { display: none; } .page-table td .pill { white-space: normal; } .due-fields label { min-width: 100%; } }

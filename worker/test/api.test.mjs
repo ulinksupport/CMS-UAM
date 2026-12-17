@@ -32,6 +32,7 @@ function mockDb() {
     { const m = u.match(/freshdesk\.com\/api\/v2\/tickets\/(\d+)(\?include=requester|\/conversations\?per_page=100)$/);
       if (m && fdTickets[m[1]]) return new Response(JSON.stringify(m[2].startsWith('?') ? fdTickets[m[1]] : (fdConvs[m[1]] || [])), { status: 200 }); }
     if (u.includes('.freshdesk.com/api/v2/agents?email=')) return new Response(JSON.stringify([{ id: 42 }]), { status: 200 });
+    if (u.endsWith('.freshdesk.com/api/v2/tickets/777') && init && init.method === 'PUT') return new Response(JSON.stringify({ id: 777 }), { status: 200 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555/notes')) return new Response(JSON.stringify({ id: 901, private: true }), { status: 201 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555/reply')) return new Response(JSON.stringify({ id: 900, from_email: 'insurer@example.com', to_emails: ['member@example.com'] }), { status: 201 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555') && init.method === 'PUT') return new Response(JSON.stringify({ id: 555, status: 5 }), { status: 200 });
@@ -318,6 +319,25 @@ test('api flow', async (t) => {
     const r = await (await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there' }, { cookie }), on)).json();
     assert.equal(r.ok, false);
     assert.ok(!calls.some((x) => x.url.includes('freshdesk.com')));
+  });
+
+  await t.test('only the five closing fields can be filled in, with checked values', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    writeCheck = { allowed: true, test: false, fields: false, statuses: [], closed_status: 5 };
+    const call = async (fields) => { const r = await worker.fetch(post('/api/tickets/777/fields', { fields }, { cookie }), on); return { status: r.status, d: await r.json() }; };
+    assert.equal((await call({ cf_dental_or_vision: 'None' })).d.ok, false);
+    writeCheck = { ...writeCheck, fields: true };
+    for (const bad of [{ status: 5 }, { cf_member_name: 'X' }, { cf_dental_or_vision: 'Maybe' }, { cf_claim_submitted_date: '2026-13-40' }, { cf_claim_submitted_date: '2099-01-01' }, { cf_no_of_documents: '-2' }, {}]) {
+      calls = [];
+      assert.equal((await call(bad)).status, 400, JSON.stringify(bad));
+      assert.ok(!calls.some((c) => c.url.includes('freshdesk.com')));
+    }
+    calls = [];
+    const ok = await call({ cf_dental_or_vision: 'None', cf_claim_submitted_date: '2026-11-03', cf_no_of_documents: '4' });
+    assert.equal(ok.d.ok, true);
+    const put = calls.find((c) => c.url.endsWith('/tickets/777'));
+    assert.deepEqual(JSON.parse(put.body), { custom_fields: { cf_dental_or_vision: 'None', cf_claim_submitted_date: '2026-11-03', cf_no_of_documents: 4 } });
+    assert.equal(JSON.parse(calls.find((c) => c.url.endsWith('/rpc/cms_api_write_log')).body).p_action, 'fields');
   });
 
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {

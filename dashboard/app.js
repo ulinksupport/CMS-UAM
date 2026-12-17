@@ -156,7 +156,7 @@
 
   // ---------- pages reached from the menu ----------
   function table(heads, rows) {
-    var wrap = el('div', 'panel table-wrap'), t = el('table'), h = el('tr'), b = el('tbody');
+    var wrap = el('div', 'panel table-wrap page-wrap'), t = el('table', 'page-table'), h = el('tr'), b = el('tbody');
     heads.forEach(function (x) { h.appendChild(el('th', null, x)); });
     add(t, add(el('thead'), h), b); rows.forEach(function (r) { b.appendChild(r); }); wrap.appendChild(t);
     return wrap;
@@ -175,19 +175,56 @@
         tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') go(); });
         var who = el('td'); add(who, el('strong', r.member_name ? '' : 'unnamed', r.member_name || 'Name not recorded'), el('small', 'block muted', r.insurer || ''));
         var ok = el('td'); ok.appendChild(el('span', 'pill ' + (r.can_close ? 'green' : 'amber'), r.can_close ? 'Yes' : 'Fill in first: ' + r.missing));
+        if (!r.can_close && state.me && state.me.fields) {
+          var fill = btn('Fill in here', 'btn tiny', function (ev) { ev.stopPropagation(); dueForm(r, tr, fill); });
+          fill.addEventListener('keydown', function (ev) { ev.stopPropagation(); });
+          ok.appendChild(fill);
+        }
         add(tr, who, el('td', null, r.claim_id || 'Ticket ' + r.ticket_id), el('td', null, fmt(r.third_reminder_at)), el('td', null, Math.floor(r.days_since) + ' days'), ok);
         return tr;
       })));
     }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('div', 'panel empty', 'Could not load this list. Try again in a moment.')); } });
+  }
+  // The fields Freshdesk wants before it lets a ticket close, filled in without leaving the CMS.
+  var DUE_FIELDS = {
+    'Policy Number': ['cf_policy_number', 'text'], 'No. of Documents': ['cf_no_of_documents', 'number'], 'Claim Submitted Date': ['cf_claim_submitted_date', 'date'],
+    'Console Barcode': ['cf_console_barcode', 'text'], 'Dental or Vision': ['cf_dental_or_vision', 'choice']
+  };
+  function dueForm(r, tr, opener) {
+    if (tr.nextSibling && tr.nextSibling.className === 'due-form') { tr.parentNode.removeChild(tr.nextSibling); return; }
+    var row = el('tr', 'due-form'), td = el('td'), form = el('form', 'due-fields'), inputs = [];
+    td.colSpan = 5; row.addEventListener('click', function (ev) { ev.stopPropagation(); });
+    String(r.missing || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return DUE_FIELDS[x]; }).forEach(function (name) {
+      var def = DUE_FIELDS[name], lab = el('label', null, name), inp;
+      if (def[1] === 'choice') { inp = el('select'); ['', 'None', 'Dental Claim', 'Vision Claim'].forEach(function (o) { inp.appendChild(new Option(o || 'Choose\u2026', o)); }); }
+      else { inp = el('input'); inp.type = def[1]; if (def[1] === 'number') { inp.min = 0; inp.max = 999; } if (def[1] === 'date') inp.max = new Date().toISOString().slice(0, 10); }
+      inp.required = true; inp.setAttribute('data-key', def[0]); lab.appendChild(inp); form.appendChild(lab); inputs.push(inp);
+    });
+    var save = el('button', 'btn primary tiny', 'Save on ticket ' + r.ticket_id); save.type = 'submit';
+    add(form, save, el('span', 'muted small', 'Saved straight to the ticket in Freshdesk. "None" means the claim is neither dental nor vision.'));
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault();
+      var fields = {}; inputs.forEach(function (i) { fields[i.getAttribute('data-key')] = i.type === 'number' ? Number(i.value) : i.value; });
+      save.disabled = true;
+      api('/tickets/' + r.ticket_id + '/fields', { method: 'POST', body: { fields: fields } }).then(function (res) {
+        save.disabled = false;
+        if (!res || res.ok === false) { toast((res && res.error) || 'Freshdesk did not accept the values.'); return; }
+        toast('Saved on ticket ' + r.ticket_id + '. It closes at the next automatic run.');
+        if (row.parentNode) row.parentNode.removeChild(row);
+        opener.disabled = true; opener.textContent = 'Filled in';
+      }).catch(function (e) { save.disabled = false; if (e.message !== 'signed out') toast('Not saved. Check the connection and try again.'); });
+    });
+    td.appendChild(form); row.appendChild(td); tr.parentNode.insertBefore(row, tr.nextSibling);
+    if (inputs[0]) inputs[0].focus();
   }
   function pageSent(box) {
     skeleton(box);
     api('/writes').then(function (d) {
       if (state.page !== 'sent') return;
       clear(box);
-      $('page-sub').textContent = 'Every reply, status change and test made from the CMS, with who did it and whether Freshdesk accepted it.';
+      $('page-sub').textContent = 'Every reply, note, status change and test made from the CMS, with who did it and whether Freshdesk accepted it.';
       if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'Nothing has been sent from the CMS yet.')); return; }
-      var what = { reply: 'Reply sent', status: 'Status changed', create_test: 'Test ticket created', delete_test: 'Test ticket deleted' };
+      var what = { reply: 'Reply sent', status: 'Status changed', note: 'Internal note added', fields: 'Closing fields filled in', create_test: 'Test ticket created', delete_test: 'Test ticket deleted' };
       box.appendChild(table(['When', 'Who', 'What', 'Ticket', 'Result'], d.rows.map(function (r) {
         var tr = el('tr');
         if (r.case_id) { tr.tabIndex = 0; tr.addEventListener('click', function () { location.hash = '#/case/' + r.case_id; }); } else tr.className = 'plain';
