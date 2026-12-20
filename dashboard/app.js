@@ -327,7 +327,8 @@
       var sync = s.sync || {};
       $('sync').textContent = 'Freshdesk synced ' + (ago(sync.last_run) || 'not yet') + '. ' +
         (sync.waiting_for_detail ? sync.waiting_for_detail + ' tickets are still loading their emails.' : 'Every ticket has its emails loaded.') +
-        (sync.briefs_pending > 5 ? ' ' + sync.briefs_pending + ' case briefs are being rewritten.' : '') +
+        (sync.briefs_failed > 20 ? ' The AI assistant is not answering right now, so ' + sync.briefs_failed + ' case briefs are out of date. Tell the system owner.'
+          : sync.briefs_pending > 5 ? ' ' + sync.briefs_pending + ' case briefs are being rewritten.' : '') +
         (sync.older && sync.older.done === false ? ' Older tickets are still being loaded (' + (sync.older.loaded || 0) + ' so far).' : '');
       var titles = { turn: 'Ulink\u2019s turn: cases waiting on us', close: 'Ready to close', stale: 'Open but quiet for 60 days or more', act: 'Act now: waiting on us and late', needs_reply: 'Needs reply', complaints: 'Open complaints', unlinked: 'Links to check', overdue: 'Overdue in Freshdesk', closed: 'Closed cases', all: 'All cases', open: 'Open cases' };
       $('list-title').textContent = (state.insurer ? name + ': ' : '') + (titles[state.tab] || 'Cases');
@@ -517,10 +518,11 @@
     head.appendChild(btn('Refresh', 'btn tiny', function () { act(api('/cases/' + state.caseId + '/brief', { method: 'POST' }), 'The assistant is re-reading this case.', function () { state.data.chronology = { status: 'requested' }; state.briefTries = 0; renderAi(); pollBrief(); }); }));
     box.appendChild(head);
     if (!b) {
-      if (state.data.chronology && state.data.chronology.status === 'failed') box.appendChild(el('p', 'muted', 'The assistant could not write a brief for this case. Press Refresh to try again.'));
+      if (state.data.chronology && state.data.chronology.status === 'failed') box.appendChild(el('p', 'muted', 'The assistant could not write a brief for this case yet. The history below is always complete. Press Refresh to try again.'));
       else { box.appendChild(el('p', 'muted small', 'The assistant is reading this case. This usually takes under a minute.')); skeleton(box); }
       return;
     }
+    if (state.data.chronology && state.data.chronology.status === 'failed') box.appendChild(el('p', 'stale-note', 'This brief may be out of date: the assistant could not re-read the case after its latest message. The history below is complete.'));
     var o = (b.overview || {}).overview || {}, dl = el('dl', 'kv');
     [['Request', o.request], ['People', o.people], ['Status', o.current_status], ['Latest', (b.overview || {}).latest_update]].forEach(function (p) {
       if (p[1]) add(dl, el('dt', null, p[0]), el('dd', null, p[1]));

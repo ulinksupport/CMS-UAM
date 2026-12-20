@@ -99,3 +99,20 @@ begin
   execute n;
 end
 $do$;
+
+-- The summary counts failed AI briefs separately, so the dashboard can say plainly when the AI is not answering
+-- (21 Dec: the AI account had no credit left for two days and the header still said "briefs are being rewritten").
+do $do$
+declare r record; d text; n text;
+begin
+  for r in select oid from pg_proc where proname = 'cms_api_summary' and pronamespace = 'public'::regnamespace loop
+    d := pg_get_functiondef(r.oid);
+    if position('briefs_failed' in d) > 0 then continue; end if;
+    n := replace(d, $p$'older', (select value from public.cms_sync_state where key = 'fd_backfill')$p$,
+      $p$'briefs_failed', (select count(*) from public.cms_cases x join public.cms_ai_chronology y on y.case_id = x.id where x.status = 'open' and y.status = 'failed'),
+        'older', (select value from public.cms_sync_state where key = 'fd_backfill')$p$);
+    if n = d then raise exception 'cms_api_summary: anchor not found'; end if;
+    execute n;
+  end loop;
+end
+$do$;
