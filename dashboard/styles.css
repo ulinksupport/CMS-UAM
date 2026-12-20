@@ -614,3 +614,9 @@ td .btn.tiny { margin-left: 6px; }
 .page-wrap { overflow-x: auto; }
 .page-table th:nth-child(n), .page-table td:nth-child(n) { display: table-cell; width: auto; }
 @media (max-width: 680px) { .page-table th:nth-child(3), .page-table td:nth-child(3) { display: none; } .page-table td .pill { white-space: normal; } .due-fields label { min-width: 100%; } }
+
+/* update 25 */
+.page-table td .pill { white-space: normal; text-align: left; line-height: 1.35; }
+.page-table td:first-child { min-width: 150px; }
+.close-blocked { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: #fff8ec; border: 1px solid #f3d9a4; animation: rise .2s var(--ease) both; flex-basis: 100%; width: 100%; }
+.close-blocked p { margin: 0 0 10px; color: #7a4b00; font-weight: 600; }

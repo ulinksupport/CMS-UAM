@@ -121,6 +121,14 @@ const fdProblem = (r) => {
   const fields = Array.isArray(b.errors) ? b.errors.slice(0, 8).map((e) => `${e.field || 'field'}: ${String(e.message || e.code || '').slice(0, 80)}`).join('; ') : '';
   return `Freshdesk answered ${r.status}` + (b.description || b.message ? `: ${String(b.description || b.message).slice(0, 200)}` : '') + (fields ? ` (${fields})` : '');
 };
+// The closing fields Freshdesk named as empty or wrong when it refused a change, by the names the team knows.
+const CLOSING_NAMES = { cf_policy_number: 'Policy Number', cf_no_of_documents: 'No. of Documents', cf_claim_submitted_date: 'Claim Submitted Date', cf_console_barcode: 'Console Barcode', cf_dental_or_vision: 'Dental or Vision' };
+const fdMissing = (r) => {
+  const errors = r && r.body && Array.isArray(r.body.errors) ? r.body.errors : [];
+  const seen = [];
+  for (const e of errors) { const n = CLOSING_NAMES[String(e.field || '').replace(/^custom_fields\./, '')]; if (n && !seen.includes(n)) seen.push(n); }
+  return seen;
+};
 const html = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/\r\n?/g, '\n').split('\n').map((l) => `<div>${l || '<br>'}</div>`).join('');
 
 // Who may write to this ticket.
@@ -200,7 +208,10 @@ async function fdSetStatus(env, ticket, status, session, check) {
   if (!Number.isInteger(status) || !known) return { ok: false, error: 'That status is not one this insurer uses.' };
   const r = await fd(env, `/tickets/${ticket}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ status }) });
   await fdLog(env, ticket, session.email, 'status', { status, from_status: check.status_code }, r.ok, r.ok ? null : fdProblem(r));
-  return r.ok ? { ok: true, status } : { ok: false, error: fdProblem(r) };
+  if (r.ok) return { ok: true, status };
+  const missing = fdMissing(r);
+  if (missing.length) return { ok: false, missing, can_fill: !!check.fields, error: 'Freshdesk will not close this ticket until these are filled in: ' + missing.join(', ') + '.' };
+  return { ok: false, error: fdProblem(r) };
 }
 
 // An internal note on a ticket. Private: the member never sees it and no email is sent.

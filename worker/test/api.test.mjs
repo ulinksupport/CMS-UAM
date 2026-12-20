@@ -32,6 +32,7 @@ function mockDb() {
     { const m = u.match(/freshdesk\.com\/api\/v2\/tickets\/(\d+)(\?include=requester|\/conversations\?per_page=100)$/);
       if (m && fdTickets[m[1]]) return new Response(JSON.stringify(m[2].startsWith('?') ? fdTickets[m[1]] : (fdConvs[m[1]] || [])), { status: 200 }); }
     if (u.includes('.freshdesk.com/api/v2/agents?email=')) return new Response(JSON.stringify([{ id: 42 }]), { status: 200 });
+    if (u.endsWith('.freshdesk.com/api/v2/tickets/778') && init.method === 'PUT') return new Response(JSON.stringify({ description: 'Validation failed', errors: [{ field: 'custom_fields.cf_policy_number', message: 'It should be a/an String', code: 'missing_field' }, { field: 'custom_fields.cf_dental_or_vision', message: 'It should be one of these values', code: 'missing_field' }] }), { status: 400 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/777') && init && init.method === 'PUT') return new Response(JSON.stringify({ id: 777 }), { status: 200 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555/notes')) return new Response(JSON.stringify({ id: 901, private: true }), { status: 201 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555/reply')) return new Response(JSON.stringify({ id: 900, from_email: 'insurer@example.com', to_emails: ['member@example.com'] }), { status: 201 });
@@ -338,6 +339,18 @@ test('api flow', async (t) => {
     const put = calls.find((c) => c.url.endsWith('/tickets/777'));
     assert.deepEqual(JSON.parse(put.body), { custom_fields: { cf_dental_or_vision: 'None', cf_claim_submitted_date: '2026-11-03', cf_no_of_documents: 4 } });
     assert.equal(JSON.parse(calls.find((c) => c.url.endsWith('/rpc/cms_api_write_log')).body).p_action, 'fields');
+  });
+
+  await t.test('a refused close names the fields to fill in, in plain words', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    writeCheck = { allowed: true, test: false, fields: true, statuses: [{ code: 5, label: 'Closed' }], closed_status: 5 };
+    const r = await worker.fetch(post('/api/tickets/778/status', { status: 5 }, { cookie }), on);
+    const d = await r.json();
+    assert.equal(d.ok, false);
+    assert.deepEqual(d.missing, ['Policy Number', 'Dental or Vision']);
+    assert.equal(d.can_fill, true);
+    assert.match(d.error, /until these are filled in: Policy Number, Dental or Vision\./);
+    assert.ok(!/custom_fields|400/.test(d.error));
   });
 
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {

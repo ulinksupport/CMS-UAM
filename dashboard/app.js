@@ -190,32 +190,55 @@
     'Policy Number': ['cf_policy_number', 'text'], 'No. of Documents': ['cf_no_of_documents', 'number'], 'Claim Submitted Date': ['cf_claim_submitted_date', 'date'],
     'Console Barcode': ['cf_console_barcode', 'text'], 'Dental or Vision': ['cf_dental_or_vision', 'choice']
   };
-  function dueForm(r, tr, opener) {
-    if (tr.nextSibling && tr.nextSibling.className === 'due-form') { tr.parentNode.removeChild(tr.nextSibling); return; }
-    var row = el('tr', 'due-form'), td = el('td'), form = el('form', 'due-fields'), inputs = [];
-    td.colSpan = 5; row.addEventListener('click', function (ev) { ev.stopPropagation(); });
-    String(r.missing || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return DUE_FIELDS[x]; }).forEach(function (name) {
+  // names: the fields still missing. after(): what happens once Freshdesk has saved them.
+  function fieldsForm(ticket, names, saveLabel, after) {
+    var form = el('form', 'due-fields'), inputs = [];
+    (names || []).filter(function (x) { return DUE_FIELDS[x]; }).forEach(function (name) {
       var def = DUE_FIELDS[name], lab = el('label', null, name), inp;
       if (def[1] === 'choice') { inp = el('select'); ['', 'None', 'Dental Claim', 'Vision Claim'].forEach(function (o) { inp.appendChild(new Option(o || 'Choose\u2026', o)); }); }
       else { inp = el('input'); inp.type = def[1]; if (def[1] === 'number') { inp.min = 0; inp.max = 999; } if (def[1] === 'date') inp.max = new Date().toISOString().slice(0, 10); }
       inp.required = true; inp.setAttribute('data-key', def[0]); lab.appendChild(inp); form.appendChild(lab); inputs.push(inp);
     });
-    var save = el('button', 'btn primary tiny', 'Save on ticket ' + r.ticket_id); save.type = 'submit';
-    add(form, save, el('span', 'muted small', 'Saved straight to the ticket in Freshdesk. "None" means the claim is neither dental nor vision.'));
+    var save = el('button', 'btn primary tiny', saveLabel); save.type = 'submit';
+    add(form, save, el('span', 'muted small', 'Saved straight to ticket ' + ticket + ' in Freshdesk. "None" means the claim is neither dental nor vision.'));
+    form.addEventListener('click', function (ev) { ev.stopPropagation(); });
     form.addEventListener('submit', function (ev) {
       ev.preventDefault();
       var fields = {}; inputs.forEach(function (i) { fields[i.getAttribute('data-key')] = i.type === 'number' ? Number(i.value) : i.value; });
       save.disabled = true;
-      api('/tickets/' + r.ticket_id + '/fields', { method: 'POST', body: { fields: fields } }).then(function (res) {
+      api('/tickets/' + ticket + '/fields', { method: 'POST', body: { fields: fields } }).then(function (res) {
         save.disabled = false;
         if (!res || res.ok === false) { toast((res && res.error) || 'Freshdesk did not accept the values.'); return; }
-        toast('Saved on ticket ' + r.ticket_id + '. It closes at the next automatic run.');
-        if (row.parentNode) row.parentNode.removeChild(row);
-        opener.disabled = true; opener.textContent = 'Filled in';
+        after(form);
       }).catch(function (e) { save.disabled = false; if (e.message !== 'signed out') toast('Not saved. Check the connection and try again.'); });
     });
-    td.appendChild(form); row.appendChild(td); tr.parentNode.insertBefore(row, tr.nextSibling);
-    if (inputs[0]) inputs[0].focus();
+    setTimeout(function () { if (inputs[0]) inputs[0].focus(); }, 0);
+    return form;
+  }
+  function dueForm(r, tr, opener) {
+    if (tr.nextSibling && tr.nextSibling.className === 'due-form') { tr.parentNode.removeChild(tr.nextSibling); return; }
+    var row = el('tr', 'due-form'), td = el('td');
+    td.colSpan = 5; row.addEventListener('click', function (ev) { ev.stopPropagation(); });
+    td.appendChild(fieldsForm(r.ticket_id, String(r.missing || '').split(',').map(function (x) { return x.trim(); }), 'Save on ticket ' + r.ticket_id, function () {
+      toast('Saved on ticket ' + r.ticket_id + '. It closes at the next automatic run.');
+      if (row.parentNode) row.parentNode.removeChild(row);
+      opener.disabled = true; opener.textContent = 'Filled in';
+    }));
+    row.appendChild(td); tr.parentNode.insertBefore(row, tr.nextSibling);
+  }
+  // Freshdesk refused to close a ticket because fields are empty: ask for them right there, then close.
+  function closeBlocked(r, ticket, host, closedStatus) {
+    var old = host.querySelector('.close-blocked'); if (old) old.parentNode.removeChild(old);
+    var wrap = el('div', 'close-blocked');
+    wrap.appendChild(el('p', 'small', r.error));
+    if (r.can_fill) wrap.appendChild(fieldsForm(ticket, r.missing, 'Save and close ticket ' + ticket, function () {
+      api('/tickets/' + ticket + '/status', { method: 'POST', body: { status: closedStatus } }).then(function (x) {
+        if (x && x.ok) { toast('Ticket ' + ticket + ' closed in Freshdesk. The case updates within a few minutes.'); if (wrap.parentNode) wrap.parentNode.removeChild(wrap); listCache = {}; }
+        else if (x && x.missing && x.missing.length) closeBlocked(x, ticket, host, closedStatus);
+        else toast((x && x.error) || 'The fields were saved, but Freshdesk did not close the ticket.');
+      }).catch(function (e) { if (e.message !== 'signed out') toast('The fields were saved, but the ticket was not closed. Try Close again.'); });
+    }));
+    host.appendChild(wrap);
   }
   function pageSent(box) {
     skeleton(box);
@@ -535,6 +558,7 @@
     api('/tickets/' + ticket + '/compose').then(function (c) {
       if (!c || !c.allowed) { toast((c && c.error) || 'Closing from the CMS is not switched on for this ticket.'); return; }
       return api('/tickets/' + ticket + '/status', { method: 'POST', body: { status: c.closed_status } }).then(function (r) {
+        if (r && !r.ok && r.missing && r.missing.length) { closeBlocked(r, ticket, button.parentNode, c.closed_status); return; }
         toast(r && r.ok ? 'Ticket ' + ticket + ' closed in Freshdesk. The case updates within a few minutes.' : ((r && r.error) || 'Freshdesk did not accept the change.'));
       });
     }).catch(function (e) { if (e.message !== 'signed out') toast('Could not reach Freshdesk. Nothing was changed.'); }).then(function () { button.disabled = false; button.removeAttribute('data-sure'); button.textContent = 'Close ticket ' + ticket + ' now'; });
@@ -612,6 +636,7 @@
             clear(box); add(box, el('h2', null, 'Reply sent'));
             box.appendChild(el('p', null, 'Sent to ' + r.sent.to + ' from ' + r.sent.from + (r.sent.files ? ', with ' + r.sent.files + ' file(s)' : '') + '.'));
             if (r.status) box.appendChild(el('p', r.status.ok ? 'muted' : 'error', r.status.ok ? 'Status changed in Freshdesk.' : 'The reply was sent, but the status was NOT changed: ' + (r.status.error || 'Freshdesk refused.')));
+            if (r.status && !r.status.ok && r.status.missing && r.status.missing.length && String(st.value) === String(c.closed_status)) closeBlocked(r.status, t.ticket_id, box, c.closed_status);
             box.appendChild(el('p', 'muted small', 'It appears in the case history within a few minutes.'));
             listCache = {};
           } else { err.textContent = (r && r.error) || 'The reply was NOT sent. Try again, or send it from Freshdesk.'; send.disabled = false; send.removeAttribute('data-sure'); send.textContent = 'Review and send'; }
@@ -1144,10 +1169,13 @@
     var early = hinted();
     if (early) enter();
     api('/me').then(function (me) {
+      var late = early && !state.me;
       state.me = me; hint(true);
       $('who').textContent = me.name || me.email;
       $('who-initials').textContent = initials(me.name || me.email);
       if (!early) enter();
+      // The page was drawn before the account settings arrived: draw again what depends on them.
+      else if (late) { if (state.page) route(); else if (state.caseId && state.data) { try { renderCase(); renderNote(); loadKnowledge(); } catch (e) { /* the case is still loading and will draw itself */ } } }
     }).catch(function () { hint(false); /* showLogin already ran on 401 */ });
   }
   start();
