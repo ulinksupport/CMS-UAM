@@ -77,6 +77,17 @@
     } else { toast('Could not copy. Select the text and copy it by hand.'); }
   }
 
+  var slowCount = 0;
+  function slowBar(d) {
+    slowCount = Math.max(0, slowCount + d);
+    var bar = $('slow-bar');
+    if (!bar) {
+      bar = el('div', 'slow-bar'); bar.id = 'slow-bar'; bar.setAttribute('role', 'status');
+      add(bar, el('span', null, 'This is taking longer than usual.'), btn('Reload', 'btn tiny', function () { location.reload(); }));
+      document.body.appendChild(bar);
+    }
+    show(bar, slowCount > 0);
+  }
   function api(path, options) {
     options = options || {};
     var init = { method: options.method || 'GET', credentials: 'same-origin', headers: {} };
@@ -85,7 +96,10 @@
       init.headers['x-requested-with'] = 'cms';
       init.body = JSON.stringify(options.body || {});
     }
-    return fetch('/api' + path, init).then(function (res) {
+    // If the browser or the network holds a request for several seconds, say so and offer a reload instead of a silent wait.
+    var slow = init.method === 'GET' && !options.quiet ? setTimeout(function () { slowBar(1); slow = 'shown'; }, 6000) : null;
+    var settle = function () { if (slow === 'shown') slowBar(-1); else if (slow) clearTimeout(slow); slow = null; };
+    return fetch('/api' + path, init).then(function (res) { settle(); return res; }, function (e) { settle(); throw e; }).then(function (res) {
       return res.json().catch(function () { return {}; }).then(function (data) {
         if (res.status === 401 && path !== '/auth/login') { showLogin(); throw new Error('signed out'); }
         if (!res.ok) { var e = new Error(data.error || 'request failed'); e.status = res.status; e.data = data; throw e; }
