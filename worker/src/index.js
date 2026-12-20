@@ -262,6 +262,57 @@ async function fdFields(env, request, ticket, session) {
   return json(r.ok ? { ok: true } : { ok: false, error: fdProblem(r) });
 }
 
+// A new ticket, for something that reached the team by phone or Viber and has no ticket yet.
+// The insurer and type must be ones the CMS already knows; everything typed is length-checked and escaped.
+const PHONE = /^\+?[0-9][0-9 ()-]{5,19}$/;
+const oneLine = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
+async function fdCreate(env, request, session) {
+  if (!env.FRESHDESK_API_KEY) return json({ ok: false, error: 'Sending from the CMS is not switched on yet.' });
+  const b = await request.json().catch(() => ({}));
+  const email = oneLine(b.email, 200).toLowerCase(), phone = oneLine(b.phone, 20), name = oneLine(b.name, 80);
+  const subject = oneLine(b.subject, 200), details = tidyReply(String(b.details || '')).slice(0, 5000);
+  const policy = oneLine(b.policy, 60), claim = oneLine(b.claim, 60), caseId = b.case_id ? String(b.case_id) : null;
+  if (email && !EMAIL.test(email)) return json({ ok: false, error: 'The email address does not look right.' }, 400);
+  if (phone && !PHONE.test(phone)) return json({ ok: false, error: 'The phone number should have digits only, with or without a + in front.' }, 400);
+  if (!email && !phone) return json({ ok: false, error: 'Give the member\'s email address or phone number, so Freshdesk knows who the ticket is for.' }, 400);
+  if (name.length < 2) return json({ ok: false, error: 'Give the member\'s name.' }, 400);
+  if (subject.length < 3 || details.length < 3) return json({ ok: false, error: 'Give a subject and say what the ticket is about.' }, 400);
+  if (caseId && !UUID.test(caseId)) return json({ error: 'bad_request' }, 400);
+  const check = await rpc(env, 'cms_api_create_check', { p_actor: session.email, p_role: session.role || '', p_email: email });
+  if (!check || !check.allowed) return json({ ok: false, error: 'Creating tickets from the CMS is not switched on yet.' });
+  const insurer = (check.insurers || []).find((i) => i.key === b.insurer);
+  if (!insurer || !insurer.group_id) return json({ ok: false, error: 'Choose the insurer.' }, 400);
+  if (!(insurer.types || []).includes(b.type)) return json({ ok: false, error: 'Choose the ticket type.' }, 400);
+  const custom = { cf_member_name: name };
+  if (policy) custom.cf_policy_number = policy;
+  if (claim) custom.cf_claim_number = claim;
+  const payload = {
+    name, subject, type: b.type, status: 2, priority: 1, source: 3, group_id: insurer.group_id, custom_fields: custom,
+    description: html(details) + `<div><br></div><div style="font-size:12px;color:#666">Created in the CMS by ${html(session.name || session.email).replace(/<\/?div>/g, '')}</div>`,
+  };
+  if (email) payload.email = email; else payload.phone = phone;
+  if (email && phone) payload.phone = phone;
+  const r = await fd(env, '/tickets', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) });
+  const id = r.ok && r.body ? r.body.id : null;
+  await fdLog(env, id || 0, session.email, 'create', { insurer: insurer.key, type: b.type, case_id: caseId, test: !!check.test }, !!id, id ? null : fdProblem(r));
+  if (!id) return json({ ok: false, error: fdProblem(r) });
+  if (check.test) await rpc(env, 'cms_api_write_test', { p_action: 'add', p_ticket: id });
+  let linked = false;
+  if (caseId) { const l = await rpc(env, 'cms_api_ticket_created', { p_ticket: id, p_case: caseId, p_actor: session.email }).catch(() => null); linked = !!(l && l.linked); }
+  return json({ ok: true, ticket: id, linked, test: !!check.test });
+}
+async function fdType(env, request, ticket, session) {
+  const gate = await fdGate(env, ticket, session);
+  if (gate.stop) return gate.stop;
+  if (!gate.check.type_change) return json({ ok: false, error: 'Changing the ticket type from the CMS is not switched on for this ticket.' });
+  const b = await request.json().catch(() => ({}));
+  if (!(gate.check.types || []).includes(b.type)) return json({ ok: false, error: 'Choose one of the listed types.' }, 400);
+  if (b.type === gate.check.ticket_type) return json({ ok: false, error: 'The ticket already has that type.' }, 400);
+  const r = await fd(env, `/tickets/${ticket}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ type: b.type }) });
+  await fdLog(env, ticket, session.email, 'type', { from: gate.check.ticket_type || null, to: b.type }, r.ok, r.ok ? null : fdProblem(r));
+  return json(r.ok ? { ok: true, type: b.type } : { ok: false, error: fdProblem(r) });
+}
+
 async function fdReply(env, request, ticket, session) {
   const gate = await fdGate(env, ticket, session);
   if (gate.stop) return gate.stop;
@@ -449,9 +500,9 @@ export default {
       if (path === '/api/me' && request.method === 'GET') {
         // "sending" tells the dashboard whether to offer replying and status changes from the CMS.
         let sending = false;
-        let notes = false; let fields = false;
-        if (env.FRESHDESK_API_KEY) await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => { sending = !!(c && c.enabled); notes = sending && !!(c && c.notes); fields = sending && !!(c && c.fields); }).catch(() => {});
-        return json({ name: session.name, role: session.role, email: session.email, sending, notes, fields });
+        let notes = false; let fields = false; let creating = false; let typing = false;
+        if (env.FRESHDESK_API_KEY) await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => { sending = !!(c && c.enabled); notes = sending && !!(c && c.notes); fields = sending && !!(c && c.fields); creating = sending && !!(c && c.creating); typing = sending && !!(c && c.type_change); }).catch(() => {});
+        return json({ name: session.name, role: session.role, email: session.email, sending, notes, fields, creating, typing });
       }
 
       if (path === '/api/summary' && request.method === 'GET') {
@@ -606,6 +657,15 @@ export default {
         return json({ ok: true, ticket: id, mailbox: cfg.reply_email });
       }
 
+      if (path === '/api/new-ticket' && request.method === 'GET') {
+        const c = await rpc(env, 'cms_api_create_check', { p_actor: session.email, p_role: session.role || '', p_email: null });
+        return json({ enabled: !!(c && c.enabled), tests: (c && c.tests) || [], insurers: ((c && c.insurers) || []).map((i) => ({ key: i.key, name: i.name, types: i.types || [] })) });
+      }
+      if (path === '/api/tickets/new' && request.method === 'POST') return await fdCreate(env, request, session);
+
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/type$/);
+      if (m && request.method === 'POST') return await fdType(env, request, Number(m[1]), session);
+
       m = path.match(/^\/api\/tickets\/(\d{1,12})\/compose$/);
       if (m && request.method === 'GET') return await fdCompose(env, Number(m[1]), session);
 
@@ -634,6 +694,8 @@ export default {
         const r = await fd(env, `/tickets/${Number(m[1])}`, { method: 'DELETE' });
         await fdLog(env, Number(m[1]), session.email, 'delete_test', {}, r.ok, r.ok ? null : fdProblem(r));
         if (r.ok) await rpc(env, 'cms_api_write_test', { p_action: 'remove', p_ticket: Number(m[1]) }).catch(() => null);
+        // If the sync had already brought the test ticket in, take it out of the CMS as well.
+        if (r.ok) await rpc(env, 'cms_api_test_ticket_gone', { p_ticket: Number(m[1]), p_actor: session.email }).catch(() => null);
         return json(r.ok ? { ok: true } : { ok: false, error: fdProblem(r) });
       }
 

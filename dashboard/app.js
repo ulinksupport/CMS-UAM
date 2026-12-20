@@ -247,7 +247,7 @@
       clear(box);
       $('page-sub').textContent = 'Every reply, note, status change and test made from the CMS, with who did it and whether Freshdesk accepted it.';
       if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'Nothing has been sent from the CMS yet.')); return; }
-      var what = { reply: 'Reply sent', status: 'Status changed', note: 'Internal note added', fields: 'Closing fields filled in', create_test: 'Test ticket created', delete_test: 'Test ticket deleted' };
+      var what = { reply: 'Reply sent', status: 'Status changed', note: 'Internal note added', fields: 'Closing fields filled in', create: 'Ticket created', type: 'Ticket type changed', create_test: 'Test ticket created', delete_test: 'Test ticket deleted' };
       box.appendChild(table(['When', 'Who', 'What', 'Ticket', 'Result'], d.rows.map(function (r) {
         var tr = el('tr');
         if (r.case_id) { tr.tabIndex = 0; tr.addEventListener('click', function () { location.hash = '#/case/' + r.case_id; }); } else tr.className = 'plain';
@@ -833,6 +833,22 @@
         actions.appendChild(a);
       }
       if (t.needs_reply) actions.appendChild(btn('Mark handled', 'btn tiny', function () { act(api('/tickets/' + t.ticket_id + '/handled', { method: 'POST' }), 'Marked as handled.'); }));
+      if (state.me && state.me.role === 'admin') newConfig().then(function (cfg) {
+        if ((cfg.tests || []).indexOf(t.ticket_id) < 0) return;
+        top.appendChild(el('span', 'pill amber', 'Test ticket'));
+        actions.appendChild(btn('Delete test ticket', 'btn tiny danger', function () {
+          var b = this; if (!window.confirm('Delete test ticket ' + t.ticket_id + ' from Freshdesk and from the CMS?')) return;
+          b.disabled = true;
+          api('/tickets/' + t.ticket_id + '/delete-test', { method: 'POST' }).then(function (r) {
+            b.disabled = false;
+            if (!r || r.ok === false) { toast((r && r.error) || 'Freshdesk did not delete the ticket.'); return; }
+            cfg.tests = cfg.tests.filter(function (x) { return x !== t.ticket_id; }); listCache = {}; delete caseCache[state.caseId];
+            toast('Test ticket ' + t.ticket_id + ' deleted.');
+            if (d.tickets.length > 1) loadCase(state.caseId); else location.hash = '';
+          }).catch(function (e) { b.disabled = false; if (e.message !== 'signed out') toast('Not deleted. Check the connection and try again.'); });
+        }));
+      });
+      if (state.me && state.me.typing && !/^P\.Portal/.test(t.type || '')) actions.appendChild(btn('Change type', 'btn tiny', function () { typeForm(t, card, d.case); }));
       if (d.tickets.length > 1) actions.appendChild(btn('Unlink', 'btn tiny', function () {
         if (window.confirm('Remove ticket ' + t.ticket_id + ' from this case? It will become its own case.')) act(api('/tickets/' + t.ticket_id + '/unlink', { method: 'POST' }), 'Ticket removed from this case.');
       }));
@@ -844,6 +860,79 @@
       if (p[1]) add(rec, el('dt', null, p[0]), el('dd', null, p[1]));
     });
   }
+
+  // ---------- change a ticket's type ----------
+  function typeForm(t, card, c) {
+    var open = card.querySelector('.type-form'); if (open) { card.removeChild(open); return; }
+    var form = el('form', 'type-form'), sel = el('select'), save = el('button', 'btn primary tiny', 'Save type'); save.type = 'submit';
+    sel.setAttribute('aria-label', 'New type for ticket ' + t.ticket_id);
+    newConfig().then(function (cfg) {
+      var ins = (cfg.insurers || []).filter(function (i) { return i.name === c.insurer; })[0] || (cfg.insurers || [])[0] || { types: [] };
+      ins.types.forEach(function (x) { if (x !== t.type) sel.appendChild(new Option(x, x)); });
+    });
+    add(form, el('span', 'small', 'Now: ' + (t.type || 'no type') + '. Change to'), sel, save);
+    form.addEventListener('submit', function (ev) {
+      ev.preventDefault(); if (!sel.value || save.disabled) return;
+      save.disabled = true;
+      api('/tickets/' + t.ticket_id + '/type', { method: 'POST', body: { type: sel.value } }).then(function (r) {
+        save.disabled = false;
+        if (!r || r.ok === false) { toast((r && r.error) || 'Freshdesk did not accept the change.'); return; }
+        toast('Ticket ' + t.ticket_id + ' is now \u201C' + sel.value + '\u201D in Freshdesk. The case updates within two minutes.');
+        if (form.parentNode) card.removeChild(form);
+      }).catch(function (e) { save.disabled = false; if (e.message !== 'signed out') toast('Not saved. Check the connection and try again.'); });
+    });
+    card.appendChild(form);
+  }
+
+  // ---------- new ticket ----------
+  var newCfg = null;
+  function newConfig() { if (!newCfg) newCfg = api('/new-ticket').catch(function () { newCfg = null; return { insurers: [] }; }); return newCfg; }
+  function newTypes(cfg) {
+    var ins = (cfg.insurers || []).filter(function (i) { return i.key === $('new-insurer').value; })[0] || { types: [] }, sel = clear($('new-type'));
+    sel.appendChild(new Option('Choose\u2026', ''));
+    ins.types.forEach(function (x) { sel.appendChild(new Option(x, x)); });
+  }
+  function openNew() {
+    var dlg = $('new-dialog'), c = state.caseId && state.data ? state.data.case : null;
+    newConfig().then(function (cfg) {
+      var sel = clear($('new-insurer'));
+      (cfg.insurers || []).forEach(function (i) { sel.appendChild(new Option(i.name, i.key)); });
+      var mine = c && (cfg.insurers || []).filter(function (i) { return i.name === c.insurer; })[0];
+      if (mine) sel.value = mine.key; else if (state.insurer) sel.value = state.insurer;
+      newTypes(cfg);
+      ['name', 'email', 'phone', 'policy', 'claim', 'subject', 'details'].forEach(function (k) { $('new-' + k).value = ''; });
+      if (c) { $('new-name').value = c.member_name || ''; $('new-policy').value = c.policy_no || ''; $('new-claim').value = c.claim_id || ''; }
+      show($('new-link-row'), !!c); $('new-link').checked = !!c;
+      if (c) $('new-link-text').textContent = 'Add it to this case (' + (c.member_name || c.case_ref || 'open case') + ')';
+      show($('new-error'), false); $('new-save').disabled = false;
+      if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
+      setTimeout(function () { (c ? $('new-type') : $('new-name')).focus(); }, 30);
+    });
+  }
+  function newError(t) { $('new-error').textContent = t; show($('new-error'), true); }
+  $('new-ticket').addEventListener('click', openNew);
+  $('new-insurer').addEventListener('change', function () { newConfig().then(newTypes); });
+  $('new-form').addEventListener('input', function () { show($('new-error'), false); });
+  $('new-cancel').addEventListener('click', function () { $('new-dialog').close(); });
+  $('new-form').addEventListener('submit', function (ev) {
+    ev.preventDefault();
+    var v = function (k) { return $('new-' + k).value.trim(); }, save = $('new-save');
+    if (save.disabled) return;
+    if (!v('type')) return newError('Choose the ticket type.');
+    if (v('name').length < 2) return newError('Give the member\u2019s name.');
+    if (!v('email') && !v('phone')) return newError('Give the member\u2019s email address or phone number, so Freshdesk knows who the ticket is for.');
+    if (v('subject').length < 3 || v('details').length < 3) return newError('Give a subject and say what the ticket is about.');
+    var linkTo = state.caseId && !$('new-link-row').hidden && $('new-link').checked ? state.caseId : null;
+    save.disabled = true; show($('new-error'), false);
+    api('/tickets/new', { method: 'POST', body: { insurer: v('insurer'), type: v('type'), name: v('name'), email: v('email'), phone: v('phone'), policy: v('policy'), claim: v('claim'), subject: v('subject'), details: $('new-details').value, case_id: linkTo } }).then(function (r) {
+      save.disabled = false;
+      if (!r || r.ok === false) return newError((r && r.error) || 'Freshdesk did not create the ticket.');
+      $('new-dialog').close(); listCache = {};
+      if (r.test) newConfig().then(function (cfg) { (cfg.tests = cfg.tests || []).push(r.ticket); });
+      toast((r.test ? 'Test ticket ' : 'Ticket ') + r.ticket + ' created in Freshdesk. ' + (r.linked ? 'It joins this case within two minutes.' : 'It appears in the lists within two minutes.'));
+      if (linkTo) setTimeout(function () { if (state.caseId === linkTo) { delete caseCache[linkTo]; loadCase(linkTo); } }, 125000);
+    }).catch(function (e) { save.disabled = false; if (e.message !== 'signed out') newError('Not created. Check the connection and try again.'); });
+  });
 
   function plain(s) {
     return String(s || '').replace(/Matched automatically: (Confirmed by the AI check|AI match[^:]*):/, function (m, a) { return /AI match/.test(a) ? a + ':' : 'AI match:'; })
@@ -1171,6 +1260,7 @@
     api('/me').then(function (me) {
       var late = early && !state.me;
       state.me = me; hint(true);
+      show($('new-ticket'), !!(me.creating || (me.sending && me.role === 'admin')));
       $('who').textContent = me.name || me.email;
       $('who-initials').textContent = initials(me.name || me.email);
       if (!early) enter();

@@ -7,6 +7,7 @@ const env = { SUPABASE_URL: 'https://db.example', SUPABASE_SERVICE_KEY: 'k', SES
 let calls = [];
 let agent;
 let writeCheck = { allowed: false };
+let createCheck = { allowed: false };
 let fdTickets = {};
 let fdConvs = {};
 let chatStart = { ok: true, model: 'm', messages: [{ role: 'user', content: 'q' }] };
@@ -23,6 +24,10 @@ function mockDb() {
     if (u.includes('.freshdesk.com/api/v2/tickets/123456/conversations')) {
       return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [{ name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' }] }]), { status: 200 });
     }
+    if (u.endsWith('/rpc/cms_api_create_check')) return new Response(JSON.stringify(createCheck), { status: 200 });
+    if (u.endsWith('/rpc/cms_api_ticket_created')) return new Response(JSON.stringify({ ok: true, linked: true }), { status: 200 });
+    if (u.endsWith('.freshdesk.com/api/v2/tickets') && init.method === 'POST') return new Response(JSON.stringify({ id: 9001 }), { status: 201 });
+    if (u.endsWith('.freshdesk.com/api/v2/tickets/779') && init.method === 'PUT') return new Response(JSON.stringify({ id: 779 }), { status: 200 });
     if (u.endsWith('/rpc/cms_api_write_check_v2')) return new Response(JSON.stringify(writeCheck), { status: 200 });
     if (u.includes('.freshdesk.com/api/v2/tickets/555?include=requester')) return new Response(JSON.stringify({ id: 555, subject: 'Test', status: 2, email_config_id: 9, cc_emails: ['hr@example.com'], requester: { email: 'member@example.com' } }), { status: 200 });
     if (u.includes('.freshdesk.com/api/v2/email_configs?per_page=100')) return new Response(JSON.stringify([
@@ -351,6 +356,44 @@ test('api flow', async (t) => {
     assert.equal(d.can_fill, true);
     assert.match(d.error, /until these are filled in: Policy Number, Dental or Vision\./);
     assert.ok(!/custom_fields|400/.test(d.error));
+  });
+
+  await t.test('a new ticket needs a known insurer and type, a person to send it for, and the switch on', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    const good = { insurer: 'aya_sompo', type: 'Complaints', name: 'Sample Member', email: 'm@example.com', subject: 'Called about a claim', details: 'Asked when the payment arrives.\n<b>bold</b>', policy: 'P-1', case_id: '00000000-0000-4000-8000-000000000001' };
+    const call = async (b) => { const r = await worker.fetch(post('/api/tickets/new', b, { cookie }), on); return { status: r.status, d: await r.json() }; };
+    const made = () => calls.filter((c) => c.url.endsWith('.freshdesk.com/api/v2/tickets') && c.method === 'POST');
+    createCheck = { allowed: false, insurers: [] };
+    calls = []; assert.equal((await call(good)).d.ok, false); assert.equal(made().length, 0);
+    createCheck = { allowed: true, test: false, insurers: [{ key: 'aya_sompo', name: 'AYA SOMPO', group_id: 77, types: ['Complaints', 'LOG'] }] };
+    for (const bad of [{ ...good, insurer: 'nobody' }, { ...good, type: 'P.Portal New Case' }, { ...good, email: '', phone: '' }, { ...good, email: 'not an address' }, { ...good, name: '' }, { ...good, details: '' }, { ...good, case_id: 'x' }, { ...good, email: '', phone: 'call me' }]) {
+      calls = []; assert.equal((await call(bad)).d.ok === true, false, JSON.stringify(bad)); assert.equal(made().length, 0);
+    }
+    calls = [];
+    const ok = await call(good);
+    assert.deepEqual(ok.d, { ok: true, ticket: 9001, linked: true, test: false });
+    const sent = JSON.parse(made()[0].body);
+    assert.equal(sent.group_id, 77); assert.equal(sent.type, 'Complaints'); assert.equal(sent.source, 3); assert.equal(sent.email, 'm@example.com');
+    assert.deepEqual(sent.custom_fields, { cf_member_name: 'Sample Member', cf_policy_number: 'P-1' });
+    assert.ok(sent.description.includes('&lt;b&gt;bold&lt;/b&gt;') && sent.description.includes('Created in the CMS by'));
+    const log = JSON.parse(calls.find((c) => c.url.endsWith('/rpc/cms_api_write_log')).body);
+    assert.equal(log.p_action, 'create'); assert.ok(!JSON.stringify(log.p_detail).includes('Sample Member'));
+    assert.ok(!calls.some((c) => c.url.endsWith('/rpc/cms_api_write_test')));
+    // a phone number alone is enough
+    calls = []; assert.equal((await call({ ...good, email: '', phone: '+95 9 123 456 789' })).d.ok, true); assert.equal(JSON.parse(made()[0].body).phone, '+95 9 123 456 789');
+  });
+
+  await t.test('a ticket type can only be changed to one the insurer uses, when switched on', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    const call = async (type) => { const r = await worker.fetch(post('/api/tickets/779/type', { type }, { cookie }), on); return { status: r.status, d: await r.json() }; };
+    writeCheck = { allowed: true, test: false, type_change: false, types: ['LOG', 'Complaints'], ticket_type: 'LOG', statuses: [], closed_status: 5 };
+    assert.equal((await call('Complaints')).d.ok, false);
+    writeCheck = { ...writeCheck, type_change: true };
+    calls = []; assert.equal((await call('Voided')).status, 400); assert.equal((await call('LOG')).status, 400);
+    assert.ok(!calls.some((c) => c.url.includes('freshdesk.com')));
+    calls = []; assert.equal((await call('Complaints')).d.ok, true);
+    assert.deepEqual(JSON.parse(calls.find((c) => c.url.endsWith('/tickets/779')).body), { type: 'Complaints' });
+    assert.equal(JSON.parse(calls.find((c) => c.url.endsWith('/rpc/cms_api_write_log')).body).p_action, 'type');
   });
 
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {
