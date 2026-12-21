@@ -119,38 +119,11 @@ async function fileTrouble(link) {
   } catch { return null; }
 }
 const fileSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
-// Every file opens inside a small CMS page: its name and size stay on screen with a way to download it, so a file that
-// loads slowly or that the browser cannot display is explained instead of ending in a blank tab or a browser error.
-function fileViewer(link, trouble) {
-  const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-  const isPdf = /\.pdf$/i.test(link.name) || /pdf/i.test(link.type);
-  const isImage = /^image\/(jpe?g|png|gif|webp|bmp)/i.test(link.type) || /\.(jpe?g|png|gif|webp|bmp)$/i.test(link.name);
-  const size = link.size ? fileSize(link.size) : '';
-  const big = link.size > 8 * 1048576;
-  const note = trouble === 'cut_off'
-    ? 'This PDF is incomplete in Freshdesk: the copy Freshdesk holds stops before its end, so it cannot be displayed. Ask the sender to send it again, in smaller parts if it is a large scan.'
-    : !isPdf && !isImage ? 'This kind of file cannot be shown in the browser. Download it to open it.'
-    : isPdf ? 'If nothing appears' + (big ? ' after a minute (this is a large file)' : '') + ', or the browser says it failed to load, the file is incomplete in Freshdesk. Download it to check, and ask the sender to send it again.'
-    : big ? 'This is a large picture and can take a minute to appear.' : '';
-  const body = trouble === 'cut_off' || (!isPdf && !isImage) ? ''
-    : isImage ? `<div class="pic"><img src="${esc(link.url)}" alt="${esc(link.name)}"></div>`
-    : `<iframe src="${esc(link.url)}" title="${esc(link.name)}"></iframe>`;
-  const html = `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(link.name)} · Ulink Myanmar CMS</title>` +
-    `<style>html,body{height:100%;margin:0}body{display:flex;flex-direction:column;font:15px/1.45 system-ui,sans-serif;color:#1d2430;background:#eef1f4}` +
-    `header{display:flex;flex-wrap:wrap;align-items:center;gap:8px 14px;padding:10px 16px;background:#14233a;color:#fff}header b{font-size:15px;overflow-wrap:anywhere}` +
-    `header span{opacity:.8;font-size:13px}header a{margin-left:auto;color:#14233a;background:#fff;border-radius:8px;padding:6px 12px;font-weight:700;text-decoration:none;white-space:nowrap}` +
-    `.note{margin:0;padding:9px 16px;background:#fff8ec;border-bottom:1px solid #f3d9a4;color:#7a4b00;font-size:13.5px}` +
-    `iframe{flex:1;width:100%;border:0;background:#525659}.pic{flex:1;overflow:auto;text-align:center;padding:12px}.pic img{max-width:100%;height:auto;background:#fff}</style>` +
-    `<header><b>${esc(link.name)}</b>${size ? `<span>${esc(size)}</span>` : ''}<a href="${esc(link.url)}" rel="noreferrer">Download</a></header>` +
-    (note ? `<p class="note">${esc(note)}</p>` : '') + body;
-  return new Response(html, { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer',
-    'content-security-policy': "default-src 'none'; style-src 'unsafe-inline'; img-src https:; frame-src https:; object-src 'none'; base-uri 'none'" } });
-}
 function filePage(title, lines, link) {
   const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
   const body = lines.map((l) => `<p>${esc(l)}</p>`).join('') + (link ? `<p><a href="${esc(link.url)}" rel="noreferrer">${esc(link.label)}</a></p>` : '');
-  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ulink Myanmar CMS</title>` +
-    `<div style="font:16px/1.55 system-ui,sans-serif;max-width:620px;margin:56px auto;padding:0 20px;color:#1d2430"><h1 style="font-size:21px;margin:0 0 12px">${esc(title)}</h1>${body}</div>`,
+  // Plain HTML on purpose: the site's security header blocks inline styles, and this must read well without any.
+  return new Response(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ulink Myanmar CMS</title><h1>${esc(title)}</h1>${body}`,
     { status: 200, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
 }
 
@@ -614,7 +587,13 @@ export default {
         if (trouble === 'empty') return filePage('This file is empty in Freshdesk', [
           `Freshdesk reports "${link.name}" as 0 KB, and its file storage returns nothing for it. The CMS shows exactly what Freshdesk gives; there is no content to display.`,
           'If the file is needed, look for it in the mailbox the email came to, or ask the sender to send it again.']);
-        return fileViewer(link, trouble);
+        // The site's own security header (set on Vercel) forbids showing another site inside a CMS page, so a file that
+        // looks whole is handed straight to the browser, as before. Only a file the CMS can prove broken gets a page.
+        if (trouble === 'cut_off') return filePage('This PDF is incomplete in Freshdesk', [
+          `The copy of "${link.name}" that Freshdesk holds (${fileSize(link.size)}) stops before its end, so a browser cannot display it.`,
+          'Ask the sender to send it again, in smaller parts if it is a large scan.'],
+          { url: link.url, label: 'Download the file as Freshdesk has it' });
+        return new Response(null, { status: 302, headers: { location: link.url, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
       }
 
       m = path.match(/^\/api\/suggestions\/([^/]+)\/(accept|reject)$/);
