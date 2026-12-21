@@ -10,6 +10,7 @@ let writeCheck = { allowed: false };
 let createCheck = { allowed: false };
 let fileAsk = {};
 let fileOnly = null;
+let fileVerdict = null;
 let fileAtt = { name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' };
 let fileTail = '';
 let fileRange = '';
@@ -26,7 +27,7 @@ function mockDb() {
     if (u.includes('/agents?id=')) return new Response(null, { status: 204 });
     if (u.endsWith('/rpc/cms_api_cases')) return new Response(JSON.stringify({ total: 0, rows: [] }), { status: 200 });
     if (u.endsWith('/rpc/cms_api_case')) return new Response(JSON.stringify({ case: null }), { status: 200 });
-    if (u.endsWith('/rpc/cms_api_event_file')) return new Response(JSON.stringify({ ok: true, ticket_id: 123456, source_id: 'conv:77', name: 'invoice.pdf', size: 10 }), { status: 200 });
+    if (u.endsWith('/rpc/cms_api_event_file')) return new Response(JSON.stringify({ ok: true, ticket_id: 123456, source_id: 'conv:77', name: 'invoice.pdf', size: 10, verdict: fileVerdict }), { status: 200 });
     if (u.includes('.freshdesk.com/api/v2/tickets/123456/conversations')) {
       return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [fileAtt] }]), { status: 200 });
     }
@@ -390,12 +391,21 @@ test('api flow', async (t) => {
     const adminCookie = adminIn.headers.get('set-cookie').split(';')[0];
     why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie: adminCookie } }), on);
     assert.equal(why.status, 200); const w = await why.json();
-    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.tries[0].status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 36); assert.ok(!JSON.stringify(w).includes('files.example'));
-    // when the file host ignores the first wording and sends the whole file, the next wording is tried and remembered
-    fileOnly = 'deflate';
-    r = await open(); assert.equal(r.status, 200); assert.match(r.text, /incomplete in Freshdesk/); assert.equal(ranged(), 2);
-    r = await open(); assert.equal(ranged(), 1); assert.equal(fileAsk['accept-encoding'], 'deflate');
+    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 37); assert.ok(!JSON.stringify(w).includes('files.example'));
+    // a stored answer is used as it is, without asking the file host at all: whole even though the slice says cut off...
+    fileVerdict = 'ok'; r = await open(); assert.equal(r.status, 302); assert.equal(ranged(), 0);
+    // ...and cut off even when the file host would hand back the whole file
+    fileVerdict = 'cut_off'; fileOnly = 'nothing-gets-through';
+    r = await open(); assert.equal(r.status, 200); assert.match(r.text, /incomplete in Freshdesk/); assert.equal(ranged(), 0);
+    // with no stored answer and a file host that ignores the range, the file is simply opened
+    fileVerdict = null; r = await open(); assert.equal(r.status, 302); assert.equal(ranged(), 1);
     fileOnly = null;
+    // a live judgement is kept for next time
+    const kept = []; calls = [];
+    await worker.fetch(req(`/api/events/${id}/files/0`, { headers: { cookie } }), on, { waitUntil: (p) => kept.push(p) });
+    await Promise.all(kept);
+    const saved = calls.find((c) => c.url.endsWith('/rpc/cms_file_check_save'));
+    assert.ok(saved); assert.equal(JSON.parse(saved.body).p_rows[0].verdict, 'cut_off'); assert.equal(JSON.parse(saved.body).p_by, 'cms');
     // the same slice from a compressed file proves nothing, so the file is simply opened
     fileEnc = 'gzip'; fileRange = 'bytes 20000000-20002047/20002048';
     r = await open(); assert.equal(r.status, 302); assert.equal(r.loc, 'https://files.example/scan.pdf?sig=1');

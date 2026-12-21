@@ -7,7 +7,7 @@ import { verifyPassword, signSession, readSession, parseCookies, pickMailbox } f
 
 const COOKIE = 'cms_session';
 // Raised with every update, and returned by /api/me, so anyone can see which version is actually live.
-const BUILD = 36;
+const BUILD = 37;
 const SESSION_HOURS = 12;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -106,33 +106,25 @@ async function fileLink(env, where) {
 // Some files are already broken inside Freshdesk: received with nothing in them, or a PDF cut off before its end.
 // Opening those gave a bare browser error. This looks at what Freshdesk holds (the size, and for a PDF its last
 // two kilobytes) and returns a reason in plain words, or null when the file looks whole. One small read at most.
-// Freshdesk's file host hands back a whole compressed copy, ignoring the range, once it holds one in its cache and the
-// caller accepts compression. Which "do not compress" wording gets through Cloudflare to the file host is not documented,
-// so the check tries a few and remembers the one that worked.
-const PLAIN_ASKS = ['identity', 'deflate', 'compress'];
-let plainAsk = 0;
-let plainMisses = 0; // after several checks where no wording worked, stop spending three requests on each file
+// Whether a PDF is whole is decided once and kept in the database (cms_file_checks). An n8n workflow reads the end of
+// every PDF, because from here Freshdesk's file host often cannot be asked for part of a file: once it holds a compressed
+// copy it returns the whole file whatever is asked, and Cloudflare always tells it compression is accepted.
+// This live check is the fallback for a file the workflow has not reached yet; when it can judge, the answer is kept too.
 async function fileTrouble(link, seen = {}) {
   if (link.size === 0) return 'empty';
+  if (link.verdict === 'cut_off' || link.verdict === 'ok') { seen.stored = link.verdict; return link.verdict === 'ok' ? null : 'cut_off'; }
   const isPdf = /\.pdf$/i.test(link.name) || /pdf/i.test(link.type);
   if (!isPdf || !link.size || link.size < 1024) return null;
-  seen.tries = [];
-  const tries = plainMisses >= 5 ? 1 : PLAIN_ASKS.length;
-  for (let n = 0; n < tries; n++) {
-    const which = (plainAsk + n) % PLAIN_ASKS.length;
-    try {
-      const res = await fetch(link.url, { headers: { range: 'bytes=-4096', 'accept-encoding': PLAIN_ASKS[which] } });
-      // The check only counts when the slice is plain and the total matches the size Freshdesk reports.
-      const total = Number(String(res.headers.get('content-range') || '').split('/')[1]);
-      seen.tries.push({ ask: PLAIN_ASKS[which], status: res.status, encoding: res.headers.get('content-encoding') || null, total: total || null, cache: res.headers.get('x-cache') || null });
-      if (res.status !== 206 || res.headers.get('content-encoding') || total !== link.size) { if (res.body) await res.body.cancel(); continue; }
-      const tail = new TextDecoder('latin1').decode(await res.arrayBuffer());
-      plainAsk = which; plainMisses = 0; seen.judged = true; seen.size = link.size;
-      return tail.includes('%%EOF') ? null : 'cut_off';
-    } catch (e) { seen.tries.push({ ask: PLAIN_ASKS[which], error: String((e && e.message) || e).slice(0, 120) }); }
-  }
-  plainMisses++;
-  return null;
+  try {
+    const res = await fetch(link.url, { headers: { range: 'bytes=-4096', 'accept-encoding': 'identity' } });
+    const total = Number(String(res.headers.get('content-range') || '').split('/')[1]);
+    Object.assign(seen, { status: res.status, encoding: res.headers.get('content-encoding') || null, total: total || null, size: link.size, cache: res.headers.get('x-cache') || null });
+    // The check only counts when the slice is plain and the total matches the size Freshdesk reports.
+    if (res.status !== 206 || res.headers.get('content-encoding') || total !== link.size) { if (res.body) await res.body.cancel(); return null; }
+    const tail = new TextDecoder('latin1').decode(await res.arrayBuffer());
+    seen.judged = true;
+    return tail.includes('%%EOF') ? null : 'cut_off';
+  } catch (e) { seen.error = String((e && e.message) || e).slice(0, 120); return null; }
 }
 const fileSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 function filePage(title, lines, link) {
@@ -596,6 +588,7 @@ export default {
         const where = await rpc(env, 'cms_api_event_file', { p_id: m[1], p_index: Number(m[2]), p_actor: actor });
         if (!where || !where.ok) return page('That file is no longer listed on this message.', 404);
         const link = await fileLink(env, { ...where, index: Number(m[2]) });
+        if (!link.problem) link.verdict = where.verdict || null;
         if (link.problem === 401 || link.problem === 403) return page('Freshdesk refused the saved API key (answer ' + link.problem + '). The key needs to be set again for file opening to work.', 502);
         if (link.problem === 429) return page('Freshdesk is busy right now. Try again in a minute.', 503);
         if (!link.url) return page('Freshdesk did not return this file (' + link.problem + '). It may have been removed. Open the ticket in Freshdesk to check.', 404);
@@ -604,7 +597,9 @@ export default {
           const seen = {}; const verdict = await fileTrouble(link, seen);
           return json({ build: BUILD, kind: /\.pdf$/i.test(link.name) || /pdf/i.test(link.type) ? 'pdf' : 'other', verdict: verdict || 'opens normally', seen });
         }
-        const trouble = await fileTrouble(link);
+        const seenNow = {};
+        const trouble = await fileTrouble(link, seenNow);
+        if (seenNow.judged && ctx && ctx.waitUntil) ctx.waitUntil(rpc(env, 'cms_file_check_save', { p_rows: [{ event_id: m[1], idx: Number(m[2]), size: link.size, verdict: trouble === 'cut_off' ? 'cut_off' : 'ok', detail: '' }], p_by: 'cms' }).catch(() => {}));
         if (trouble === 'empty') return filePage('This file is empty in Freshdesk', [
           `Freshdesk reports "${link.name}" as 0 KB, and its file storage returns nothing for it. The CMS shows exactly what Freshdesk gives; there is no content to display.`,
           'If the file is needed, look for it in the mailbox the email came to, or ask the sender to send it again.']);
