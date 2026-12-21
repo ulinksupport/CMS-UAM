@@ -8,6 +8,10 @@ let calls = [];
 let agent;
 let writeCheck = { allowed: false };
 let createCheck = { allowed: false };
+let fileAtt = { name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' };
+let fileTail = '';
+let fileRange = '';
+let fileEnc = null;
 let fdTickets = {};
 let fdConvs = {};
 let chatStart = { ok: true, model: 'm', messages: [{ role: 'user', content: 'q' }] };
@@ -22,8 +26,9 @@ function mockDb() {
     if (u.endsWith('/rpc/cms_api_case')) return new Response(JSON.stringify({ case: null }), { status: 200 });
     if (u.endsWith('/rpc/cms_api_event_file')) return new Response(JSON.stringify({ ok: true, ticket_id: 123456, source_id: 'conv:77', name: 'invoice.pdf', size: 10 }), { status: 200 });
     if (u.includes('.freshdesk.com/api/v2/tickets/123456/conversations')) {
-      return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [{ name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' }] }]), { status: 200 });
+      return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [fileAtt] }]), { status: 200 });
     }
+    if (u.startsWith('https://files.example/')) return (init.headers && init.headers.range) ? new Response(fileTail, { status: 206, headers: { 'content-range': fileRange, ...(fileEnc ? { 'content-encoding': fileEnc } : {}) } }) : new Response('whole file', { status: 200 });
     if (u.endsWith('/rpc/cms_api_create_check')) return new Response(JSON.stringify(createCheck), { status: 200 });
     if (u.endsWith('/rpc/cms_api_ticket_created')) return new Response(JSON.stringify({ ok: true, linked: true }), { status: 200 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets') && init.method === 'POST') return new Response(JSON.stringify({ id: 9001 }), { status: 201 });
@@ -198,8 +203,10 @@ test('api flow', async (t) => {
     assert.equal((await worker.fetch(req(`/api/events/${id}/files/0`, { headers: { cookie } }), env)).status, 503);
     calls = [];
     const res = await worker.fetch(req(`/api/events/${id}/files/0`, { headers: { cookie } }), { ...env, FRESHDESK_API_KEY: 'fd-key' });
-    assert.equal(res.status, 302);
-    assert.equal(res.headers.get('location'), 'https://files.example/invoice.pdf?sig=1');
+    assert.equal(res.status, 200);
+    const page = await res.text();
+    assert.ok(page.includes('<iframe src="https://files.example/invoice.pdf?sig=1"') && page.includes('>Download</a>'));
+    assert.match(res.headers.get('content-security-policy'), /default-src 'none'/);
     assert.equal(JSON.parse(calls[0].body).p_actor, 'agent@example.com');
     assert.ok(calls.filter((c) => c.url.includes('freshdesk.com')).every((c) => c.method === 'GET'));
   });
@@ -356,6 +363,35 @@ test('api flow', async (t) => {
     assert.equal(d.can_fill, true);
     assert.match(d.error, /until these are filled in: Policy Number, Dental or Vision\./);
     assert.ok(!/custom_fields|400/.test(d.error));
+  });
+
+  await t.test('every file opens in a CMS page that names it and explains a file the browser cannot show', async () => {
+    const id = '3dd8479b-50e9-427e-885a-526590d34262', on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
+    const open = async () => { calls = []; const r = await worker.fetch(req(`/api/events/${id}/files/0`, { headers: { cookie } }), on); return { status: r.status, text: await r.text() }; };
+    const ranged = () => calls.filter((c) => c.url.startsWith('https://files.example/')).length;
+    // empty in Freshdesk: explained, never fetched
+    fileAtt = { name: 'Discharge <1>.pdf', size: 0, content_type: 'application/pdf', attachment_url: 'https://files.example/a.pdf?sig=1' };
+    let r = await open();
+    assert.equal(r.status, 200); assert.match(r.text, /empty in Freshdesk/); assert.match(r.text, /Discharge &lt;1&gt;\.pdf/); assert.equal(ranged(), 0);
+    // a plain PDF with no end marker: said to be incomplete, with a download link and no viewer
+    fileAtt = { name: 'scan.pdf', size: 24111153, content_type: 'application/pdf', attachment_url: 'https://files.example/scan.pdf?sig=1' };
+    fileTail = 'stream of bytes with no end marker'; fileRange = 'bytes 24109105-24111152/24111153'; fileEnc = null;
+    r = await open();
+    assert.match(r.text, /incomplete in Freshdesk: the copy Freshdesk holds stops before its end/); assert.match(r.text, /23\.0 MB/); assert.ok(!r.text.includes('<iframe')); assert.match(r.text, /href="https:\/\/files\.example\/scan\.pdf\?sig=1"/);
+    // the same slice from a compressed file proves nothing: the file is shown, with the general hint only
+    fileEnc = 'gzip'; fileRange = 'bytes 20000000-20002047/20002048';
+    r = await open();
+    assert.ok(r.text.includes('<iframe src="https://files.example/scan.pdf?sig=1"')); assert.ok(!/stops before its end/.test(r.text)); assert.match(r.text, /this is a large file/);
+    // a whole PDF
+    fileEnc = null; fileRange = 'bytes 24109105-24111152/24111153'; fileTail = 'trailer\nstartxref\n123\n%%EOF\n';
+    r = await open();
+    assert.ok(r.text.includes('<iframe')); assert.ok(!/stops before its end/.test(r.text));
+    // a picture is shown as a picture and never range-checked; a Word file is offered for download
+    fileAtt = { name: 'photo.jpg', size: 500000, content_type: 'image/jpeg', attachment_url: 'https://files.example/photo.jpg?sig=1' };
+    r = await open(); assert.ok(r.text.includes('<img src="https://files.example/photo.jpg?sig=1"')); assert.equal(ranged(), 0);
+    fileAtt = { name: 'letter.docx', size: 40000, content_type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', attachment_url: 'https://files.example/letter.docx?sig=1' };
+    r = await open(); assert.match(r.text, /cannot be shown in the browser/); assert.ok(!r.text.includes('<iframe') && !r.text.includes('<img'));
+    fileAtt = { name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' };
   });
 
   await t.test('a new ticket needs a known insurer and type, a person to send it for, and the switch on', async () => {

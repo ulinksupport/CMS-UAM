@@ -732,9 +732,17 @@
     return item;
   }
   function size(n) { n = Number(n); if (!n) return ''; return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
-  function fileLink(e, x, i) {
+  function fileLink(e, x, i, plain) {
+    // Freshdesk holds some files with nothing in them. Say so here instead of letting a click end in a browser error.
+    if (x.size === 0 || x.size === '0') {
+      var dead = el('span', 'file empty', x.name || 'file');
+      dead.appendChild(el('span', 'file-note', 'empty in Freshdesk'));
+      dead.title = 'Freshdesk reports this file as 0 KB and its storage returns nothing for it, so there is no content to open. Look in the mailbox the email came to, or ask the sender to send it again.';
+      return dead;
+    }
     var a = el('a', 'file', x.name || 'file');
     a.href = '/api/events/' + encodeURIComponent(e.id) + '/files/' + i; a.target = '_blank'; a.rel = 'noopener noreferrer';
+    if (!plain && size(x.size)) a.appendChild(el('span', 'file-note', size(x.size)));
     a.title = 'Open this file' + (size(x.size) ? ' (' + size(x.size) + ')' : '');
     return a;
   }
@@ -807,7 +815,7 @@
       d.events.forEach(function (e) {
         (e.attachments || []).forEach(function (x, i) {
           var row = el('div', 'doc'), left = el('div');
-          add(left, fileLink(e, x, i), el('div', 'note', [label(e), fmt(e.at), 'Ticket ' + e.ticket_id, size(x.size)].filter(Boolean).join(' · ')));
+          add(left, fileLink(e, x, i, true), el('div', 'note', [label(e), fmt(e.at), 'Ticket ' + e.ticket_id, size(x.size)].filter(Boolean).join(' · ')));
           add(row, left);
           box.appendChild(row);
         });
