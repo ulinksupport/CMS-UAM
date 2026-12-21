@@ -1,6 +1,6 @@
 // Ulink Myanmar CMS dashboard. Plain JavaScript, no build step.
 // Version of the dashboard files, raised with every update: document.body.dataset.build shows what is live.
-try { document.body.dataset.build = '37'; } catch (e) { /* body not ready: harmless */ }
+try { document.body.dataset.build = '38'; } catch (e) { /* body not ready: harmless */ }
 // Every value from the server is written with textContent, never as HTML.
 (function () {
   'use strict';
@@ -13,7 +13,7 @@ try { document.body.dataset.build = '37'; } catch (e) { /* body not ready: harml
     ['Everything', [['all', 'All cases', '\u2630', 'tab']]],
     ['Work queue', [['act', 'Act now', '\u26A1', 'tab'], ['turn', 'Ulink\u2019s turn', '\u21A9', 'tab'], ['open', 'Open cases', '\u25A4', 'tab']]],
     ['Follow up', [['complaints', 'Complaints', '\u2691', 'tab'], ['unlinked', 'Links to check', '\u26D3', 'tab'], ['overdue', 'Overdue', '\u23F0', 'tab']]],
-    ['Closing', [['due', 'Due to close', '\u2713', 'page'], ['close', 'Ready to close', '\u2714', 'tab'], ['stale', 'Quiet 60+ days', '\u263E', 'tab']]],
+    ['Closing', [['due', 'Assess after 3 reminders', '\u2713', 'page'], ['close', 'Ready to close', '\u2714', 'tab'], ['stale', 'Quiet 60+ days', '\u263E', 'tab']]],
     ['Records', [['closed', 'Closed cases', '\u25A3', 'tab'], ['sent', 'Sent from the CMS', '\u2709', 'page']]],
     ['Help', [['help', 'Shortcuts and guide', '?', 'page']]]
   ];
@@ -182,21 +182,16 @@ try { document.body.dataset.build = '37'; } catch (e) { /* body not ready: harml
     api('/due-to-close').then(function (d) {
       if (state.page !== 'due') return;
       clear(box); state.dueCount = (d.rows || []).length; renderMenu();
-      $('page-sub').textContent = 'Waiting for documents, third reminder sent ' + d.days + ' or more days ago, and no message from the member since. ' +
-        (d.automatic ? 'These are closed automatically.' : 'Closing is done by a person for now' + (state.me && state.me.sending ? ': open the case and use Close ticket.' : '.'));
-      if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'Nothing is due to close today.')); return; }
-      box.appendChild(table(['Member', 'Claim or ticket', 'Third reminder', 'Waiting', 'Can it be closed?'], d.rows.map(function (r) {
+      $('page-sub').textContent = 'Waiting for documents, third reminder sent ' + d.days + ' or more days ago, and no message from the member since. Proceed with claim assessment in IAS with the documents available. Close the ticket only after the claim is paid or rejected in IAS.' +
+        (d.automatic ? ' Warning: automatic closing is switched on. Tell the system owner.' : '');
+      if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'No ticket is past its third reminder today.')); return; }
+      box.appendChild(table(['Member', 'Claim or ticket', 'Third reminder', 'Waiting', 'Next step'], d.rows.map(function (r) {
         var tr = el('tr'); tr.tabIndex = 0;
         var go = function () { if (r.case_id) location.hash = '#/case/' + r.case_id; };
         tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') go(); });
         var who = el('td'); add(who, el('strong', r.member_name ? '' : 'unnamed', r.member_name || 'Name not recorded'), el('small', 'block muted', r.insurer || ''));
-        var ok = el('td'); ok.appendChild(el('span', 'pill ' + (r.can_close ? 'green' : 'amber'), r.can_close ? 'Yes' : 'Fill in first: ' + r.missing));
-        if (!r.can_close && state.me && state.me.fields) {
-          var fill = btn('Fill in here', 'btn tiny', function (ev) { ev.stopPropagation(); dueForm(r, tr, fill); });
-          fill.addEventListener('keydown', function (ev) { ev.stopPropagation(); });
-          ok.appendChild(fill);
-        }
-        add(tr, who, el('td', null, r.claim_id || 'Ticket ' + r.ticket_id), el('td', null, fmt(r.third_reminder_at)), el('td', null, Math.floor(r.days_since) + ' days'), ok);
+        var next = el('td'); next.appendChild(el('span', 'pill teal', 'Assess in IAS with the documents available'));
+        add(tr, who, el('td', null, r.claim_id || 'Ticket ' + r.ticket_id), el('td', null, fmt(r.third_reminder_at)), el('td', null, Math.floor(r.days_since) + ' days'), next);
         return tr;
       })));
     }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('div', 'panel empty', 'Could not load this list. Try again in a moment.')); } });
@@ -230,17 +225,6 @@ try { document.body.dataset.build = '37'; } catch (e) { /* body not ready: harml
     });
     setTimeout(function () { if (inputs[0]) inputs[0].focus(); }, 0);
     return form;
-  }
-  function dueForm(r, tr, opener) {
-    if (tr.nextSibling && tr.nextSibling.className === 'due-form') { tr.parentNode.removeChild(tr.nextSibling); return; }
-    var row = el('tr', 'due-form'), td = el('td');
-    td.colSpan = 5; row.addEventListener('click', function (ev) { ev.stopPropagation(); });
-    td.appendChild(fieldsForm(r.ticket_id, String(r.missing || '').split(',').map(function (x) { return x.trim(); }), 'Save on ticket ' + r.ticket_id, function () {
-      toast('Saved on ticket ' + r.ticket_id + '. It closes at the next automatic run.');
-      if (row.parentNode) row.parentNode.removeChild(row);
-      opener.disabled = true; opener.textContent = 'Filled in';
-    }));
-    row.appendChild(td); tr.parentNode.insertBefore(row, tr.nextSibling);
   }
   // Freshdesk refused to close a ticket because fields are empty: ask for them right there, then close.
   function closeBlocked(r, ticket, host, closedStatus) {
@@ -280,7 +264,7 @@ try { document.body.dataset.build = '37'; } catch (e) { /* body not ready: harml
       ['Where to start', ['All cases: every case in one list, open and closed. Search also looks through all of them.', 'Act now: cases waiting on Ulink that are late or have an unhappy member. Work these first.', 'Ulink\u2019s turn: everything where the next step is ours. Act now is a part of it.', 'Open cases: every case with a ticket still open. Ulink\u2019s turn is a part of it.']],
       ['Replying from the CMS', ['Add an internal note saves a private note on the ticket, signed with your name. The member never sees it.', 'Reply on a case sends a real email through Freshdesk, and the member\u2019s answer comes back to the same ticket.', 'The From address is chosen for you: the address the last reply on that ticket came from, or the one the team uses for that kind of ticket.', 'Your sign-off and the standard footer are added below what you write. The preview shows them before you send.', 'Everything sent is listed under Sent from the CMS.']],
       ['Following up', ['Complaints: open cases that include a complaint ticket.', 'Links to check: tickets the system thinks belong together but wants a person to confirm.', 'Overdue in Freshdesk: tickets Freshdesk itself has marked overdue.']],
-      ['Closing', ['Third reminder, due to close: the third reminder went out and the member has not answered.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],
+      ['Closing', ['Assess after 3 reminders: the third reminder went out and the member has not answered. These are not closed: the claim is assessed in IAS with the documents available, and the ticket closes after that.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],
       ['On a case', ['Story is the short version; Everything shows every email and note in full.', 'Other cases for this member lists the same person\u2019s other claims, complaints and NOC tickets, newest first.', 'Every email appears in the Story. Lines marked Original wording were not summarised.', 'Ask about this case answers only from that case\u2019s own emails and notes.']],
       ['Keyboard', ['/ search', 'J and K move down and up a list, Enter opens', 'On a case: J next, K previous, A ask the assistant, Esc back']]
     ];
@@ -288,7 +272,7 @@ try { document.body.dataset.build = '37'; } catch (e) { /* body not ready: harml
     cards.forEach(function (c) { var p = el('div', 'panel'), ul = el('ul', 'help-list'); p.appendChild(el('h2', null, c[0])); c[1].forEach(function (x) { ul.appendChild(el('li', null, x)); }); p.appendChild(ul); grid.appendChild(p); });
     box.appendChild(grid);
   }
-  var PAGES = { due: ['Third reminder, due to close', pageDue], sent: ['Sent from the CMS', pageSent], help: ['Shortcuts and guide', pageHelp] };
+  var PAGES = { due: ['Third reminder passed: assess in IAS', pageDue], sent: ['Sent from the CMS', pageSent], help: ['Shortcuts and guide', pageHelp] };
   function renderTabs() {
     var nav = clear($('tabs'));
     TABS.forEach(function (t) {
@@ -342,7 +326,7 @@ try { document.body.dataset.build = '37'; } catch (e) { /* body not ready: harml
     if (r.attention === 'high' && r.status === 'open') td.appendChild(el('span', 'pill red', 'Act now'));
     if (r.status === 'open' && WAITING[r.waiting_on] && r.waiting_on !== 'ulink' && r.waiting_on !== 'none') td.appendChild(el('span', 'pill grey', 'Waiting: ' + WAITING[r.waiting_on].replace('the ', '')));
     else if (r.needs_reply && r.attention !== 'high') td.appendChild(el('span', 'pill amber', 'Our turn'));
-    if (r.can_close && r.attention !== 'high') { var cc = el('span', 'pill green', 'Can close'); cc.title = r.close_reason || ''; td.appendChild(cc); }
+    if (r.can_close && r.attention !== 'high' && !/remind/i.test(r.close_reason || '')) { var cc = el('span', 'pill green', 'Can close'); cc.title = r.close_reason || ''; td.appendChild(cc); }
     if (r.overdue) td.appendChild(el('span', 'pill red', 'Overdue'));
     if (r.has_complaint) td.appendChild(el('span', 'pill red', 'Complaint'));
     if (r.conflict || r.suggestions) td.appendChild(el('span', 'pill violet', 'Link to check')); else if (r.unlinked) td.appendChild(el('span', 'pill grey', 'Not linked'));
@@ -475,9 +459,15 @@ try { document.body.dataset.build = '37'; } catch (e) { /* body not ready: harml
     }
     var rc = ov.ready_to_close || {};
     if (c.status !== 'closed' && rc.ready && rc.reason) {
-      var okLine = el('div', 'attention ok', 'Can be closed in Freshdesk: ' + rc.reason);
-      if (state.me && state.me.sending && main.ticket_id && !main.is_final) okLine.appendChild(btn('Close ticket ' + main.ticket_id + ' now', 'btn tiny glass close-now', function () { closeNow(main.ticket_id, this); }));
-      head.appendChild(okLine);
+      // Agreed with the claims team on 21 Dec 2026: three reminders without a reply is not a reason to close a ticket.
+      // The claim is still assessed in IAS with the documents in hand, and the ticket closes only after that.
+      if (/remind/i.test(rc.reason)) {
+        head.appendChild(el('div', 'attention ok', 'Third reminder sent and no reply. Proceed with claim assessment in IAS with the documents available. Close the ticket only after the claim is paid or rejected in IAS.'));
+      } else {
+        var okLine = el('div', 'attention ok', 'Can be closed in Freshdesk: ' + rc.reason);
+        if (state.me && state.me.sending && main.ticket_id && !main.is_final) okLine.appendChild(btn('Close ticket ' + main.ticket_id + ' now', 'btn tiny glass close-now', function () { closeNow(main.ticket_id, this); }));
+        head.appendChild(okLine);
+      }
     }
     var facts = (ov.key_facts || []).filter(function (f) { return f && f.label && f.value; }).slice(0, 6).map(function (f) { return [f.label, f.value]; });
     if (!facts.length) {
