@@ -379,6 +379,16 @@ test('api flow', async (t) => {
     assert.equal(fileAsk['accept-encoding'], 'identity'); // without this the file host sends compressed bytes and the check is blind
     assert.equal(r.status, 200); assert.match(r.text, /incomplete in Freshdesk/); assert.match(r.text, /23\.0 MB/); assert.match(r.text, /href="https:\/\/files\.example\/scan\.pdf\?sig=1"/);
     assert.ok(!/<style|style=|<iframe|<img|<script/.test(r.text));
+    // an admin can ask how the file was judged; nobody else can
+    let why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie } }), on);
+    assert.match(await why.text(), /incomplete in Freshdesk/); // an ordinary agent just gets the normal page
+    agent.role = 'admin';
+    const adminIn = await worker.fetch(post('/api/auth/login', { email: 'agent@example.com', password: 'pw-123456' }, { origin: 'https://cms.example' }), env);
+    agent.role = 'agent';
+    const adminCookie = adminIn.headers.get('set-cookie').split(';')[0];
+    why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie: adminCookie } }), on);
+    assert.equal(why.status, 200); const w = await why.json();
+    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 35); assert.ok(!JSON.stringify(w).includes('files.example'));
     // the same slice from a compressed file proves nothing, so the file is simply opened
     fileEnc = 'gzip'; fileRange = 'bytes 20000000-20002047/20002048';
     r = await open(); assert.equal(r.status, 302); assert.equal(r.loc, 'https://files.example/scan.pdf?sig=1');

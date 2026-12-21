@@ -1,4 +1,6 @@
 // Ulink Myanmar CMS dashboard. Plain JavaScript, no build step.
+// Version of the dashboard files, raised with every update: document.body.dataset.build shows what is live.
+try { document.body.dataset.build = '35'; } catch (e) { /* body not ready: harmless */ }
 // Every value from the server is written with textContent, never as HTML.
 (function () {
   'use strict';
@@ -1093,9 +1095,15 @@
   function renderChat() {
     var log = clear($('chat-log')), msgs = state.data.chat || [];
     if (!msgs.length) log.appendChild(el('p', 'muted', 'Ask anything about this case: what happened, what is missing, what to tell the member. Nothing is sent to the member from here.'));
-    msgs.forEach(function (m) { var b = bubble(m.role, m.content); if (m.role === 'assistant') copyTool(b); });
+    // A question that never got an answer (the assistant was down, or the page was closed) must not sit there looking broken.
+    var hanging = false;
+    msgs.forEach(function (m, i) {
+      var b = bubble(m.role, m.content);
+      if (m.role === 'assistant') copyTool(b);
+      else if (!msgs[i + 1] || msgs[i + 1].role !== 'assistant') { hanging = i === msgs.length - 1; bubble('assistant unanswered', 'This question did not get an answer: the assistant was not available at the time. Ask it again below.'); }
+    });
     var chips = clear($('chat-chips'));
-    if (!msgs.length) ASKS.forEach(function (q) { chips.appendChild(btn(q, ' ', function () { clear($('chat-chips')); ask(q); })); });
+    if (!msgs.length || hanging) ASKS.forEach(function (q) { chips.appendChild(btn(q, ' ', function () { clear($('chat-chips')); ask(q); })); });
   }
   function ask(question) {
     question = String(question || '').trim();

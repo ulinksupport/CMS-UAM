@@ -6,6 +6,8 @@
 import { verifyPassword, signSession, readSession, parseCookies, pickMailbox } from './lib.js';
 
 const COOKIE = 'cms_session';
+// Raised with every update, and returned by /api/me, so anyone can see which version is actually live.
+const BUILD = 35;
 const SESSION_HOURS = 12;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -104,7 +106,7 @@ async function fileLink(env, where) {
 // Some files are already broken inside Freshdesk: received with nothing in them, or a PDF cut off before its end.
 // Opening those gave a bare browser error. This looks at what Freshdesk holds (the size, and for a PDF its last
 // two kilobytes) and returns a reason in plain words, or null when the file looks whole. One small read at most.
-async function fileTrouble(link) {
+async function fileTrouble(link, seen = {}) {
   if (link.size === 0) return 'empty';
   const isPdf = /\.pdf$/i.test(link.name) || /pdf/i.test(link.type);
   if (!isPdf || !link.size || link.size < 1024) return null;
@@ -114,10 +116,12 @@ async function fileTrouble(link) {
     // last bytes. The check still only counts when the slice is plain and the total matches the size Freshdesk reports.
     const res = await fetch(link.url, { headers: { range: 'bytes=-4096', 'accept-encoding': 'identity' } });
     const total = Number(String(res.headers.get('content-range') || '').split('/')[1]);
+    Object.assign(seen, { status: res.status, encoding: res.headers.get('content-encoding') || null, total: total || null, size: link.size, cache: res.headers.get('x-cache') || null });
     if (res.status !== 206 || res.headers.get('content-encoding') || total !== link.size) { if (res.body) await res.body.cancel(); return null; }
     const tail = new TextDecoder('latin1').decode(await res.arrayBuffer());
+    seen.judged = true;
     return tail.includes('%%EOF') ? null : 'cut_off';
-  } catch { return null; }
+  } catch (e) { seen.error = String(e && e.message || e).slice(0, 120); return null; }
 }
 const fileSize = (n) => (n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB');
 function filePage(title, lines, link) {
@@ -530,7 +534,7 @@ export default {
         let sending = false;
         let notes = false; let fields = false; let creating = false; let typing = false;
         if (env.FRESHDESK_API_KEY) await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => { sending = !!(c && c.enabled); notes = sending && !!(c && c.notes); fields = sending && !!(c && c.fields); creating = sending && !!(c && c.creating); typing = sending && !!(c && c.type_change); }).catch(() => {});
-        return json({ name: session.name, role: session.role, email: session.email, sending, notes, fields, creating, typing });
+        return json({ name: session.name, role: session.role, email: session.email, sending, notes, fields, creating, typing, build: BUILD });
       }
 
       if (path === '/api/summary' && request.method === 'GET') {
@@ -584,6 +588,11 @@ export default {
         if (link.problem === 401 || link.problem === 403) return page('Freshdesk refused the saved API key (answer ' + link.problem + '). The key needs to be set again for file opening to work.', 502);
         if (link.problem === 429) return page('Freshdesk is busy right now. Try again in a minute.', 503);
         if (!link.url) return page('Freshdesk did not return this file (' + link.problem + '). It may have been removed. Open the ticket in Freshdesk to check.', 404);
+        // For an admin, ?why=1 shows how the CMS judged this file (no file content, no link): used to check the checker.
+        if (url.searchParams.get('why') === '1' && session.role === 'admin') {
+          const seen = {}; const verdict = await fileTrouble(link, seen);
+          return json({ build: BUILD, kind: /\.pdf$/i.test(link.name) || /pdf/i.test(link.type) ? 'pdf' : 'other', verdict: verdict || 'opens normally', seen });
+        }
         const trouble = await fileTrouble(link);
         if (trouble === 'empty') return filePage('This file is empty in Freshdesk', [
           `Freshdesk reports "${link.name}" as 0 KB, and its file storage returns nothing for it. The CMS shows exactly what Freshdesk gives; there is no content to display.`,

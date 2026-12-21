@@ -657,3 +657,13 @@ dialog.sheet form { padding-bottom: 18px; }
 .file-note { margin-left: 6px; font-size: 11px; color: var(--ink-3, #7a8494); font-weight: 500; white-space: nowrap; }
 .file.empty { color: #8a5a00; background: #fff8ec; border-color: #f3d9a4; cursor: help; text-decoration: line-through; text-decoration-color: rgba(138,90,0,.45); }
 .file.empty .file-note { color: #8a5a00; font-weight: 700; text-decoration: none; display: inline-block; }
+
+/* ================= update 35: on a wide screen the assistant sits beside the case, not on top of it ================= */
+@media (min-width: 1101px) {
+  body:has(#case-view:not([hidden]) > #chat:not([hidden])) #app > main { margin-right: 440px; }
+  #case-view > .drawer { top: 62px; width: 440px; border-left: 1px solid var(--line); box-shadow: -6px 0 24px rgba(12, 35, 64, .08); z-index: 4; }
+}
+@media (min-width: 1101px) and (max-width: 1599px) {
+  body:has(#case-view:not([hidden]) > #chat:not([hidden])) #case-view .grid { grid-template-columns: 1fr; }
+}
+.bubble.assistant.unanswered { background: #fff8ec; border: 1px solid #f3d9a4; color: #7a4b00; font-size: 13px; }
