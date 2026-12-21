@@ -9,6 +9,7 @@ let agent;
 let writeCheck = { allowed: false };
 let createCheck = { allowed: false };
 let fileAsk = {};
+let fileOnly = null;
 let fileAtt = { name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' };
 let fileTail = '';
 let fileRange = '';
@@ -30,6 +31,7 @@ function mockDb() {
       return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [fileAtt] }]), { status: 200 });
     }
     if (u.startsWith('https://files.example/')) fileAsk = init.headers || {};
+    if (u.startsWith('https://files.example/') && fileOnly && init.headers && init.headers['accept-encoding'] !== fileOnly) return new Response('whole file', { status: 200 });
     if (u.startsWith('https://files.example/')) return (init.headers && init.headers.range) ? new Response(fileTail, { status: 206, headers: { 'content-range': fileRange, ...(fileEnc ? { 'content-encoding': fileEnc } : {}) } }) : new Response('whole file', { status: 200 });
     if (u.endsWith('/rpc/cms_api_create_check')) return new Response(JSON.stringify(createCheck), { status: 200 });
     if (u.endsWith('/rpc/cms_api_ticket_created')) return new Response(JSON.stringify({ ok: true, linked: true }), { status: 200 });
@@ -388,7 +390,12 @@ test('api flow', async (t) => {
     const adminCookie = adminIn.headers.get('set-cookie').split(';')[0];
     why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie: adminCookie } }), on);
     assert.equal(why.status, 200); const w = await why.json();
-    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 35); assert.ok(!JSON.stringify(w).includes('files.example'));
+    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.tries[0].status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 36); assert.ok(!JSON.stringify(w).includes('files.example'));
+    // when the file host ignores the first wording and sends the whole file, the next wording is tried and remembered
+    fileOnly = 'deflate';
+    r = await open(); assert.equal(r.status, 200); assert.match(r.text, /incomplete in Freshdesk/); assert.equal(ranged(), 2);
+    r = await open(); assert.equal(ranged(), 1); assert.equal(fileAsk['accept-encoding'], 'deflate');
+    fileOnly = null;
     // the same slice from a compressed file proves nothing, so the file is simply opened
     fileEnc = 'gzip'; fileRange = 'bytes 20000000-20002047/20002048';
     r = await open(); assert.equal(r.status, 302); assert.equal(r.loc, 'https://files.example/scan.pdf?sig=1');

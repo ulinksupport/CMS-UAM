@@ -1,6 +1,6 @@
 // Ulink Myanmar CMS dashboard. Plain JavaScript, no build step.
 // Version of the dashboard files, raised with every update: document.body.dataset.build shows what is live.
-try { document.body.dataset.build = '35'; } catch (e) { /* body not ready: harmless */ }
+try { document.body.dataset.build = '36'; } catch (e) { /* body not ready: harmless */ }
 // Every value from the server is written with textContent, never as HTML.
 (function () {
   'use strict';
@@ -734,12 +734,37 @@ try { document.body.dataset.build = '35'; } catch (e) { /* body not ready: harml
     return item;
   }
   function size(n) { n = Number(n); if (!n) return ''; return n > 1048576 ? (n / 1048576).toFixed(1) + ' MB' : Math.max(1, Math.round(n / 1024)) + ' KB'; }
+  // A file that reached Freshdesk with nothing in it sometimes exists whole elsewhere in the same case: in another
+  // copy of the same email, or in a message where someone attached it again. Find that copy so it can be opened.
+  function otherCopy(e, x) {
+    var events = (state.data && state.data.events) || [], t0 = new Date(e.occurred_at).getTime(), best = null;
+    if (!x.name) return null;
+    events.forEach(function (o) {
+      if (o.id === e.id || !Array.isArray(o.attachments)) return;
+      o.attachments.forEach(function (y, j) {
+        if (y.name !== x.name || !(Number(y.size) > 0)) return;
+        var gap = Math.abs(new Date(o.occurred_at).getTime() - t0);
+        var same = o.direction === 'incoming' && gap <= 600000; // another copy of the very same email
+        if (!best || (same && !best.same) || (same === best.same && gap < best.gap)) best = { ev: o, index: j, file: y, gap: gap, same: same };
+      });
+    });
+    return best;
+  }
   function fileLink(e, x, i, plain) {
     // Freshdesk holds some files with nothing in them. Say so here instead of letting a click end in a browser error.
     if (x.size === 0 || x.size === '0') {
+      var twin = otherCopy(e, x);
+      if (twin) {
+        var t = el('a', 'file twin', x.name || 'file');
+        t.href = '/api/events/' + encodeURIComponent(twin.ev.id) + '/files/' + twin.index; t.target = '_blank'; t.rel = 'noopener noreferrer';
+        var from = twin.same ? 'another copy of this email' : ((twin.ev.direction === 'incoming' ? 'the message from ' : 'the team\u2019s message of ') + new Date(twin.ev.occurred_at).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' }));
+        t.appendChild(el('span', 'file-note', 'opens from ' + from));
+        t.title = 'This copy reached Freshdesk empty (0 KB). A file with the same name' + (size(twin.file.size) ? ' (' + size(twin.file.size) + ')' : '') + ' is attached to ' + from + ' in this case, and this opens that one.' + (twin.same ? '' : ' It may be a later version.');
+        return t;
+      }
       var dead = el('span', 'file empty', x.name || 'file');
       dead.appendChild(el('span', 'file-note', 'empty in Freshdesk'));
-      dead.title = 'Freshdesk reports this file as 0 KB and its storage returns nothing for it, so there is no content to open. Look in the mailbox the email came to, or ask the sender to send it again.';
+      dead.title = 'This email reached Freshdesk with this attachment empty (0 KB), and no other copy of the file is in this case. The original is in the mailbox the sender wrote to; otherwise ask the sender to send it again.';
       return dead;
     }
     var a = el('a', 'file', x.name || 'file');

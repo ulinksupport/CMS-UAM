@@ -667,3 +667,4 @@ dialog.sheet form { padding-bottom: 18px; }
   body:has(#case-view:not([hidden]) > #chat:not([hidden])) #case-view .grid { grid-template-columns: 1fr; }
 }
 .bubble.assistant.unanswered { background: #fff8ec; border: 1px solid #f3d9a4; color: #7a4b00; font-size: 13px; }
+a.file.twin { border-style: dashed; } a.file.twin .file-note { color: #8a5a00; font-weight: 600; }
