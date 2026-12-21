@@ -109,9 +109,10 @@ async function fileTrouble(link) {
   const isPdf = /\.pdf$/i.test(link.name) || /pdf/i.test(link.type);
   if (!isPdf || !link.size || link.size < 1024) return null;
   try {
-    const res = await fetch(link.url, { headers: { range: 'bytes=-2048' } });
-    // Freshdesk stores many files compressed. A slice of a compressed file says nothing about the PDF inside it,
-    // so the check only counts when the slice is plain and the total matches the size Freshdesk reports.
+    // Freshdesk's file host compresses files under about 10 MB when the caller accepts that, and a slice of a
+    // compressed file says nothing about the PDF inside it. Asking for the file as it is ("identity") gets the real
+    // last bytes. The check still only counts when the slice is plain and the total matches the size Freshdesk reports.
+    const res = await fetch(link.url, { headers: { range: 'bytes=-4096', 'accept-encoding': 'identity' } });
     const total = Number(String(res.headers.get('content-range') || '').split('/')[1]);
     if (res.status !== 206 || res.headers.get('content-encoding') || total !== link.size) { if (res.body) await res.body.cancel(); return null; }
     const tail = new TextDecoder('latin1').decode(await res.arrayBuffer());

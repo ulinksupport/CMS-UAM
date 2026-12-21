@@ -8,6 +8,7 @@ let calls = [];
 let agent;
 let writeCheck = { allowed: false };
 let createCheck = { allowed: false };
+let fileAsk = {};
 let fileAtt = { name: 'invoice.pdf', size: 10, attachment_url: 'https://files.example/invoice.pdf?sig=1' };
 let fileTail = '';
 let fileRange = '';
@@ -28,6 +29,7 @@ function mockDb() {
     if (u.includes('.freshdesk.com/api/v2/tickets/123456/conversations')) {
       return new Response(JSON.stringify([{ id: 76, attachments: [] }, { id: 77, attachments: [fileAtt] }]), { status: 200 });
     }
+    if (u.startsWith('https://files.example/')) fileAsk = init.headers || {};
     if (u.startsWith('https://files.example/')) return (init.headers && init.headers.range) ? new Response(fileTail, { status: 206, headers: { 'content-range': fileRange, ...(fileEnc ? { 'content-encoding': fileEnc } : {}) } }) : new Response('whole file', { status: 200 });
     if (u.endsWith('/rpc/cms_api_create_check')) return new Response(JSON.stringify(createCheck), { status: 200 });
     if (u.endsWith('/rpc/cms_api_ticket_created')) return new Response(JSON.stringify({ ok: true, linked: true }), { status: 200 });
@@ -374,6 +376,7 @@ test('api flow', async (t) => {
     fileAtt = { name: 'scan.pdf', size: 24111153, content_type: 'application/pdf', attachment_url: 'https://files.example/scan.pdf?sig=1' };
     fileTail = 'stream of bytes with no end marker'; fileRange = 'bytes 24109105-24111152/24111153'; fileEnc = null;
     r = await open();
+    assert.equal(fileAsk['accept-encoding'], 'identity'); // without this the file host sends compressed bytes and the check is blind
     assert.equal(r.status, 200); assert.match(r.text, /incomplete in Freshdesk/); assert.match(r.text, /23\.0 MB/); assert.match(r.text, /href="https:\/\/files\.example\/scan\.pdf\?sig=1"/);
     assert.ok(!/<style|style=|<iframe|<img|<script/.test(r.text));
     // the same slice from a compressed file proves nothing, so the file is simply opened
