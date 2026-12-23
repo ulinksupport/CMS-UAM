@@ -35,6 +35,20 @@ try { document.body.dataset.build = '38'; } catch (e) { /* body not ready: harml
   var ASKS = ['What is the latest on this case?', 'What is still missing, and who are we waiting for?', 'Draft a short update for the member in Burmese', 'Summarise this case in five lines for a handover'];
   var VIEWS = [['summary', 'Story'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes'], ['files', 'Files']];
   var ACTOR = { member: 'Member', provider: 'Provider', insurer: 'Insurer', ulink: 'Ulink' };
+  var DIRECTION = { email_in: 'Email in', email_out: 'Email out', ticket_created: 'New ticket', note: 'Internal note' };
+  var STAGE_NAME = { documents: 'Documents', assessment: 'Assessment', approved: 'Approved', rejected: 'Rejected', payment: 'Payment', paid: 'Paid', complaint: 'Complaint', closed: 'Closed' };
+  function srcIds(src) { return String(src || '').split(/[\s,;]+/).filter(Boolean); }
+  // One plain line about money, from the tickets themselves (no AI): approved amount and how far payment has got.
+  function paymentLine() {
+    var d = state.data, out = [];
+    d.tickets.forEach(function (t) {
+      var fl = t.fields || {}, amt = String(fl.cf_approved_claim_amount == null ? '' : fl.cf_approved_claim_amount).trim();
+      if (!amt || /^[-0.\s]*$/.test(amt)) return;
+      var st = String(t.status || ''), pay = /JD4-Closed/i.test(st) ? 'payment stage closed (' + st + ')' : /JD4-Pending Payment/i.test(st) ? 'waiting for payment' : /JD4-Error/i.test(st) ? 'payment error (' + st + ')' : 'no payment status yet';
+      out.push('Ticket ' + t.ticket_id + ': approved ' + amt + ', ' + pay);
+    });
+    return out.length ? out.join('  \u00b7  ') : '';
+  }
   var FACTS = [['cf_claim_amount', 'Claimed'], ['cf_approved_claim_amount', 'Approved'], ['cf_log_amount', 'LOG amount'], ['cf_hospital_name', 'Hospital'], ['cf_treatment_date', 'Treatment'], ['cf_complete_claim_date', 'Documents complete'], ['cf_claims_assessment_date', 'Assessed']];
   var STAGES = [['intake', 'Received'], ['documents', 'Documents'], ['assessment', 'Assessment'], ['payment', 'Payment'], ['end', 'Closed']];
   var ROLE = { primary: 'Claim / LOG', complaint: 'Complaint', noc: 'NOC', other: 'Other' };
@@ -785,8 +799,9 @@ try { document.body.dataset.build = '38'; } catch (e) { /* body not ready: harml
       var b = brief(), lines = b ? (b.chronology || []).slice() : [];
       if (b) {
         // Every email must appear in the story. Any email the assistant folded into another step, or has not read yet, is added as its own plain line.
+        // A line may cite several emails ("e_1,e_2") when they are true repeats, so split the source.
         var seen = {};
-        lines.forEach(function (l) { seen[l.source] = true; });
+        lines.forEach(function (l) { srcIds(l.source).forEach(function (id) { seen[id] = true; }); });
         d.events.forEach(function (e) {
           var src = 'e_' + String(e.id).slice(0, 8);
           if (e.type === 'note' || seen[src]) return;
@@ -806,12 +821,21 @@ try { document.body.dataset.build = '38'; } catch (e) { /* body not ready: harml
       }
       var shown = hasKey && state.keyOnly ? lines.filter(function (l) { return l.key; }) : lines;
       var many = d.tickets.length > 1;
+      var pay = paymentLine();
+      if (pay) box.appendChild(el('div', 'pay-line', pay));
+      var byPrefix = {};
+      d.events.forEach(function (e) { byPrefix['e_' + String(e.id).slice(0, 8)] = e; });
       shown.forEach(function (l, i) {
-        var row = el('div', 'line' + (l.key ? ' key' : '') + (l.raw ? ' raw' : '')), right = el('div'), meta = el('div', 'line-meta');
+        // Newest first, so a stage divider sits above the first line of that stage.
+        if (l.stage && STAGE_NAME[l.stage] && !state.keyOnly) box.appendChild(el('div', 'stage-divider', STAGE_NAME[l.stage]));
+        var row = el('div', 'line' + (l.key ? ' key' : '') + (l.raw ? ' raw' : '') + (l.source === 'status_change' ? ' status-line' : '')), right = el('div'), meta = el('div', 'line-meta');
         if (ACTOR[l.actor]) meta.appendChild(el('span', 'actor ' + l.actor, ACTOR[l.actor]));
+        var ids = srcIds(l.source), first = byPrefix[ids[0]];
+        if (first && DIRECTION[first.type]) meta.appendChild(el('span', 'check dir', DIRECTION[first.type] + (ids.length > 1 ? ' \u00d7' + ids.length : '')));
+        if (l.source === 'status_change') meta.appendChild(el('span', 'check dir', 'Status change'));
         if (many && l.ticket) meta.appendChild(el('span', 'check', 'Ticket ' + l.ticket));
         if (l.raw) { var rw = el('span', 'check', 'Original wording'); rw.title = 'The assistant did not write a separate step for this email, so its opening line is shown as it was written.'; meta.appendChild(rw); }
-        meta.appendChild(btn('See original', 'linklike', function () { jumpTo(l.source); }));
+        ids.forEach(function (id, k) { if (/^e_/.test(id)) meta.appendChild(btn(ids.length > 1 ? 'See original ' + (k + 1) : 'See original', 'linklike', function () { jumpTo(id); })); });
         add(right, el('div', 'line-text', l.text), meta);
         add(row, el('div', 'when', fmt(l.at)), right);
         box.appendChild(row);

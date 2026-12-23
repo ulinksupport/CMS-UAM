@@ -61,7 +61,10 @@ function openai(env, payload) {
 async function writeBrief(env, caseId) {
   const job = await rpc(env, 'cms_ai_job', { p_case: caseId });
   if (!job || !job.messages) return;
-  const res = await openai(env, { model: job.model || 'gpt-4.1-mini', temperature: 0.2, response_format: { type: 'json_object' }, messages: job.messages });
+  const model = job.model || 'gpt-4.1-mini';
+  // gpt-4 models take a temperature; the gpt-6 models take a reasoning effort instead. Both get an output cap.
+  const extra = /^gpt-4/.test(model) ? { temperature: 0.2, max_tokens: 6000 } : { reasoning_effort: 'low', max_completion_tokens: 6000 };
+  const res = await openai(env, Object.assign({ model, response_format: { type: 'json_object' }, messages: job.messages }, extra));
   if (!res.ok) { console.log('brief failed', res.status); return; }
   const data = await res.json();
   const content = data && data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : null;

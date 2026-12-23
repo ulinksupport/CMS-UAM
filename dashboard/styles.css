@@ -668,3 +668,10 @@ dialog.sheet form { padding-bottom: 18px; }
 }
 .bubble.assistant.unanswered { background: #fff8ec; border: 1px solid #f3d9a4; color: #7a4b00; font-size: 13px; }
 a.file.twin { border-style: dashed; } a.file.twin .file-note { color: #8a5a00; font-weight: 600; }
+
+/* Timeline v6: stage dividers, direction tags, status lines and the payment line. */
+.stage-divider { display: flex; align-items: center; gap: 10px; margin: 14px 0 4px; font-size: 11px; font-weight: 700; letter-spacing: .04em; text-transform: uppercase; color: var(--ink-2); }
+.stage-divider::before, .stage-divider::after { content: ""; flex: 1; border-top: 1px solid var(--line); }
+.check.dir { background: #eef2fb; }
+.line.status-line .line-text { color: var(--ink-2); font-style: italic; }
+.pay-line { font-size: 13px; background: var(--green-soft); color: var(--green); border-radius: 8px; padding: 6px 10px; margin: 0 0 8px; }
