@@ -7,7 +7,7 @@ import { verifyPassword, signSession, readSession, parseCookies, pickMailbox } f
 
 const COOKIE = 'cms_session';
 // Raised with every update, and returned by /api/me, so anyone can see which version is actually live.
-const BUILD = 41;
+const BUILD = 43;
 const SESSION_HOURS = 12;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -172,7 +172,8 @@ const fdProblem = (r) => {
   return `Freshdesk answered ${r.status}` + (b.description || b.message ? `: ${String(b.description || b.message).slice(0, 200)}` : '') + (fields ? ` (${fields})` : '');
 };
 // The closing fields Freshdesk named as empty or wrong when it refused a change, by the names the team knows.
-const CLOSING_NAMES = { cf_policy_number: 'Policy Number', cf_no_of_documents: 'No. of Documents', cf_claim_submitted_date: 'Claim Submitted Date', cf_console_barcode: 'Console Barcode', cf_dental_or_vision: 'Dental or Vision' };
+const CLOSING_NAMES = { cf_policy_number: 'Policy Number', cf_no_of_documents: 'No. of Documents', cf_claim_submitted_date: 'Claim Submitted Date', cf_console_barcode: 'Console Barcode', cf_dental_or_vision: 'Dental or Vision',
+  cf_case_uploaded_by: 'Case Uploaded By', cf_member_name: 'Member Name', cf_claimant_name: 'Claimant Name', cf_company_name: 'Company Name', cf_log_amount: 'LOG Amount', cf_claim_amount: 'Claim Amount', cf_claim_number: 'Claim Number', cf_treatment_date: 'Treatment Date', cf_transfer_date: 'Transfer Date' };
 const fdMissing = (r) => {
   const errors = r && r.body && Array.isArray(r.body.errors) ? r.body.errors : [];
   const seen = [];
@@ -197,6 +198,25 @@ async function fdMailboxes(env) {
   const res = await fd(env, '/email_configs?per_page=100');
   if (res.ok && Array.isArray(res.body)) mailboxCache = { at: Date.now(), res };
   return res;
+}
+// Which fields Freshdesk wants filled in before a ticket can close, and the choices its lists allow. Set by the team in Freshdesk, so it is read from there.
+let formCache = null;
+async function fdForm(env) {
+  if (formCache && Date.now() - formCache.at < 900000) return formCache.form;
+  const res = await fd(env, '/ticket_fields');
+  if (!res.ok || !Array.isArray(res.body)) return { required: [], choices: {}, labels: {} };
+  const form = { required: [], choices: {}, labels: {} };
+  for (const f of res.body) {
+    const key = String((f && f.name) || '');
+    if (!key.startsWith('cf_')) continue;
+    form.labels[key] = String(f.label || key);
+    if (f.required_for_closure) form.required.push(key);
+    const c = Array.isArray(f.choices) ? f.choices : f.choices && typeof f.choices === 'object' ? Object.keys(f.choices) : [];
+    const names = c.map((x) => (typeof x === 'string' ? x : x && typeof x.value === 'string' ? x.value : null)).filter(Boolean);
+    if (names.length) form.choices[key] = names;
+  }
+  formCache = { at: Date.now(), form };
+  return form;
 }
 async function fdTicket(env, ticket, check) {
   const [t, cfg, first] = await Promise.all([
@@ -355,11 +375,13 @@ async function fdCreate(env, request, session) {
 // ---------- updating a ticket: status, priority, type, tags and fields in one change ----------
 // The closing fields, plus the claim details the team fills in while a claim is worked on.
 const pastDate = CLOSING_FIELDS.cf_claim_submitted_date;
+const textUpTo = (v, max) => { const t = typeof v === 'string' ? v.replace(/\s+/g, ' ').trim() : ''; return t && t.length <= max ? t : undefined; };
 const TICKET_FIELDS = {
   ...CLOSING_FIELDS,
   cf_claim_number: CLOSING_FIELDS.cf_policy_number,
   cf_treatment_date: (v) => { const t = String(v || '').trim(); return /^20\d\d-\d\d-\d\d$/.test(t) && !isNaN(new Date(t + 'T00:00:00Z')) && new Date(t + 'T00:00:00Z').toISOString().slice(0, 10) === t ? t : undefined; },
   cf_transfer_date: pastDate,
+  cf_case_uploaded_by: (v) => textUpTo(v, 100), cf_member_name: (v) => textUpTo(v, 100), cf_claimant_name: (v) => textUpTo(v, 100), cf_company_name: (v) => textUpTo(v, 200), cf_log_amount: (v) => textUpTo(v, 40),
   cf_claim_amount: (v) => { const t = String(v).replace(/,/g, '').trim(); return /^\d{1,10}(\.\d{1,2})?$/.test(t) ? Number(t) : undefined; },
 };
 const PRIORITIES = { 1: 'Low', 2: 'Medium', 3: 'High', 4: 'Urgent' };
@@ -371,12 +393,15 @@ async function fdEdit(env, ticket, session) {
   const gate = await fdGate(env, ticket, session);
   if (gate.stop) return gate.stop;
   if (!gate.check.updates) return json({ ok: false, error: 'Updating tickets from the CMS is not switched on yet.' });
-  const [t, opt] = await Promise.all([fd(env, `/tickets/${ticket}`), rpc(env, 'cms_api_ticket_options', { p_ticket: ticket }).catch(() => null)]);
+  const [t, opt, form] = await Promise.all([fd(env, `/tickets/${ticket}`), rpc(env, 'cms_api_ticket_options', { p_ticket: ticket }).catch(() => null), fdForm(env)]);
   if (!t.ok || !t.body) return json({ ok: false, error: t.status === 404 ? 'Freshdesk has no ticket with that number.' : fdProblem(t) });
   const cf = t.body.custom_fields || {}, fields = {};
   if (gate.check.fields) for (const k of Object.keys(TICKET_FIELDS)) fields[k] = cf[k] == null ? '' : cf[k];
   return json({ ok: true, status: t.body.status, priority: t.body.priority, type: t.body.type || null, tags: t.body.tags || [], fields,
-    statuses: gate.check.statuses || [], closed_status: gate.check.closed_status, types: gate.check.type_change ? gate.check.types || [] : [], known_tags: (opt && opt.tags) || [] });
+    statuses: gate.check.statuses || [], closed_status: gate.check.closed_status, types: gate.check.type_change ? gate.check.types || [] : [], known_tags: (opt && opt.tags) || [],
+    required: form.required.filter((k) => Object.hasOwn(TICKET_FIELDS, k)), choices: Object.fromEntries(Object.keys(TICKET_FIELDS).filter((k) => form.choices[k]).map((k) => [k, form.choices[k]])),
+    // Needed for closing but not on the CMS form: only their names, so the person knows to use Freshdesk.
+    required_elsewhere: form.required.filter((k) => !Object.hasOwn(TICKET_FIELDS, k) && (cf[k] == null || cf[k] === '')).map((k) => form.labels[k]) });
 }
 
 async function fdUpdate(env, request, ticket, session) {

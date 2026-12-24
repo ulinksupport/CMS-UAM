@@ -442,7 +442,7 @@ test('api flow', async (t) => {
     const adminCookie = adminIn.headers.get('set-cookie').split(';')[0];
     why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie: adminCookie } }), on);
     assert.equal(why.status, 200); const w = await why.json();
-    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 41); assert.ok(!JSON.stringify(w).includes('files.example'));
+    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 43); assert.ok(!JSON.stringify(w).includes('files.example'));
     // a stored answer is used as it is, without asking the file host at all: whole even though the slice says cut off...
     fileVerdict = 'ok'; r = await open(); assert.equal(r.status, 302); assert.equal(ranged(), 0);
     // ...and cut off even when the file host would hand back the whole file
@@ -514,6 +514,8 @@ test('api flow', async (t) => {
     const on = { ...env, FRESHDESK_API_KEY: 'fd-key' }, keep = globalThis.fetch;
     let tags = ['Case Closed', 'AYA Sompo 1st reminder'], answer = null;
     globalThis.fetch = async (url, init = {}) => {
+      if (String(url).endsWith('/api/v2/ticket_fields')) return new Response(JSON.stringify([{ name: 'status', required_for_closure: true }, { name: 'cf_case_uploaded_by', label: 'Case Uploaded By', required_for_closure: true, choices: ['Staff One', 'Staff Two'] },
+        { name: 'cf_claim_number', label: 'Claim Number', required_for_closure: false }, { name: 'cf_secret', label: 'Secret', required_for_closure: true }, { name: 'cf_other', label: 'Other Thing', required_for_closure: true }]), { status: 200 });
       if (!String(url).endsWith('.freshdesk.com/api/v2/tickets/888')) return keep(url, init);
       calls.push({ url: String(url), method: init.method || 'GET', body: init.body });
       if (init.method === 'PUT') return answer || new Response(JSON.stringify({ id: 888 }), { status: 200 });
@@ -526,11 +528,12 @@ test('api flow', async (t) => {
     assert.equal((await call({ priority: 4 })).d.ok, false); assert.equal(puts().length, 0);
     assert.equal((await (await worker.fetch(req('/api/tickets/888/edit', { headers: { cookie } }), on)).json()).ok, false);
     writeCheck.updates = true;
-    for (const bad of [{}, { status: 999 }, { priority: 9 }, { type: 'Nope' }, { fields: { cf_secret: 'x' } }, { fields: { constructor: 'x' } }, { fields: { cf_treatment_date: '2026-02-31' } }, { fields: { cf_claim_amount: '-5' } }, { add_tags: ['a,b'] }, { add_tags: ['x'.repeat(33)] }, { add_tags: [5] }, { add_tags: ['Case Closed'] }]) {
+    for (const bad of [{}, { status: 999 }, { priority: 9 }, { type: 'Nope' }, { fields: { cf_secret: 'x' } }, { fields: { constructor: 'x' } }, { fields: { cf_member_name: ' ' } }, { fields: { cf_company_name: 'x'.repeat(201) } }, { fields: { cf_treatment_date: '2026-02-31' } }, { fields: { cf_claim_amount: '-5' } }, { add_tags: ['a,b'] }, { add_tags: ['x'.repeat(33)] }, { add_tags: [5] }, { add_tags: ['Case Closed'] }]) {
       assert.equal((await call(bad)).status, 400, JSON.stringify(bad)); assert.equal(puts().length, 0);
     }
     const edit = await (await worker.fetch(req('/api/tickets/888/edit', { headers: { cookie } }), on)).json();
     assert.equal(edit.status, 23); assert.equal(edit.fields.cf_claim_number, 'C-1'); assert.ok(!('cf_secret' in edit.fields)); assert.deepEqual(edit.tags, tags);
+    assert.deepEqual(edit.required, ['cf_case_uploaded_by']); assert.deepEqual(edit.choices, { cf_case_uploaded_by: ['Staff One', 'Staff Two'] }); assert.deepEqual(edit.required_elsewhere, ['Other Thing']);
     // tags: the current list is read first, so nothing else is lost; adding one that is there under other capitals does nothing
     assert.equal((await call({ add_tags: ['VIP', 'case closed'], remove_tags: ['aya sompo 1st reminder', 'not there'] })).d.ok, true);
     assert.deepEqual(puts(), [{ tags: ['Case Closed', 'VIP'] }]);

@@ -708,3 +708,5 @@ a.file.twin { border-style: dashed; } a.file.twin .file-note { color: #8a5a00; f
 .tag-edit { grid-column: 1 / -1; display: grid; gap: 6px; } .tag-edit .tag-list { margin-top: 0; }
 @media (max-width: 680px) { .meter .track { width: 60px; } .meter small { display: none; } .sla-pat td:nth-child(3), .sla-pat th:nth-child(3) { display: none; } .ack-cell { min-width: 90px; } }
 .pat-grid > .panel { margin: 0; }
+.sheet-grid label.needed::before { content: 'Needed to close'; font-size: 11px; font-weight: 700; color: var(--red); order: -1; }
+.sheet-grid label.needed input, .sheet-grid label.needed select { border-color: var(--red); }

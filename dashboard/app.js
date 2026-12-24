@@ -1,6 +1,6 @@
 // Ulink Myanmar CMS dashboard. Plain JavaScript, no build step.
 // Version of the dashboard files, raised with every update: document.body.dataset.build shows what is live.
-try { document.body.dataset.build = '41'; } catch (e) { /* body not ready: harmless */ }
+try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harmless */ }
 // Every value from the server is written with textContent, never as HTML.
 (function () {
   'use strict';
@@ -216,48 +216,12 @@ try { document.body.dataset.build = '41'; } catch (e) { /* body not ready: harml
       })));
     }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('div', 'panel empty', 'Could not load this list. Try again in a moment.')); } });
   }
-  // The fields Freshdesk wants before it lets a ticket close, filled in without leaving the CMS.
-  var DUE_FIELDS = {
-    'Policy Number': ['cf_policy_number', 'text'], 'No. of Documents': ['cf_no_of_documents', 'number'], 'Claim Submitted Date': ['cf_claim_submitted_date', 'date'],
-    'Console Barcode': ['cf_console_barcode', 'text'], 'Dental or Vision': ['cf_dental_or_vision', 'choice']
-  };
-  // names: the fields still missing. after(): what happens once Freshdesk has saved them.
-  function fieldsForm(ticket, names, saveLabel, after) {
-    var form = el('form', 'due-fields'), inputs = [];
-    (names || []).filter(function (x) { return DUE_FIELDS[x]; }).forEach(function (name) {
-      var def = DUE_FIELDS[name], lab = el('label', null, name), inp;
-      if (def[1] === 'choice') { inp = el('select'); ['', 'None', 'Dental Claim', 'Vision Claim'].forEach(function (o) { inp.appendChild(new Option(o || 'Choose\u2026', o)); }); }
-      else { inp = el('input'); inp.type = def[1]; if (def[1] === 'number') { inp.min = 0; inp.max = 999; } if (def[1] === 'date') inp.max = new Date().toISOString().slice(0, 10); }
-      inp.required = true; inp.setAttribute('data-key', def[0]); lab.appendChild(inp); form.appendChild(lab); inputs.push(inp);
-    });
-    var save = el('button', 'btn primary tiny', saveLabel); save.type = 'submit';
-    add(form, save, el('span', 'muted small', 'Saved straight to ticket ' + ticket + ' in Freshdesk. "None" means the claim is neither dental nor vision.'));
-    form.addEventListener('click', function (ev) { ev.stopPropagation(); });
-    form.addEventListener('submit', function (ev) {
-      ev.preventDefault();
-      var fields = {}; inputs.forEach(function (i) { fields[i.getAttribute('data-key')] = i.type === 'number' ? Number(i.value) : i.value; });
-      save.disabled = true;
-      api('/tickets/' + ticket + '/fields', { method: 'POST', body: { fields: fields } }).then(function (res) {
-        save.disabled = false;
-        if (!res || res.ok === false) { toast((res && res.error) || 'Freshdesk did not accept the values.'); return; }
-        after(form);
-      }).catch(function (e) { save.disabled = false; if (e.message !== 'signed out') toast('Not saved. Check the connection and try again.'); });
-    });
-    setTimeout(function () { if (inputs[0]) inputs[0].focus(); }, 0);
-    return form;
-  }
-  // Freshdesk refused to close a ticket because fields are empty: ask for them right there, then close.
+  // Freshdesk refused to close a ticket because fields are empty: open the update form with Closed chosen, so they can be filled in and saved together.
   function closeBlocked(r, ticket, host, closedStatus) {
     var old = host.querySelector('.close-blocked'); if (old) old.parentNode.removeChild(old);
-    var wrap = el('div', 'close-blocked');
+    var wrap = el('div', 'close-blocked'), t = ((state.data || {}).tickets || []).filter(function (x) { return x.ticket_id === ticket; })[0];
     wrap.appendChild(el('p', 'small', r.error));
-    if (r.can_fill) wrap.appendChild(fieldsForm(ticket, r.missing, 'Save and close ticket ' + ticket, function () {
-      api('/tickets/' + ticket + '/status', { method: 'POST', body: { status: closedStatus } }).then(function (x) {
-        if (x && x.ok) { toast('Ticket ' + ticket + ' closed in Freshdesk. The case updates within a few minutes.'); if (wrap.parentNode) wrap.parentNode.removeChild(wrap); listCache = {}; }
-        else if (x && x.missing && x.missing.length) closeBlocked(x, ticket, host, closedStatus);
-        else toast((x && x.error) || 'The fields were saved, but Freshdesk did not close the ticket.');
-      }).catch(function (e) { if (e.message !== 'signed out') toast('The fields were saved, but the ticket was not closed. Try Close again.'); });
-    }));
+    if (t && r.can_fill && state.me && state.me.updates) wrap.appendChild(btn('Fill them in and close', 'btn primary tiny', function () { openUpdate(t, closedStatus); }));
     host.appendChild(wrap);
   }
   // ---------- SLA ----------
@@ -1082,8 +1046,8 @@ try { document.body.dataset.build = '41'; } catch (e) { /* body not ready: harml
   function newConfig() { if (!newCfg) newCfg = api('/new-ticket').catch(function () { newCfg = null; return { tests: [] }; }); return newCfg; }
   var PRIORITY = [[1, 'Low'], [2, 'Medium'], [3, 'High'], [4, 'Urgent']];
   var EDIT_FIELDS = [['cf_claim_number', 'Claim number', 'text'], ['cf_policy_number', 'Policy number', 'text'], ['cf_claim_submitted_date', 'Claim submitted date', 'date'], ['cf_treatment_date', 'Treatment date', 'date'],
-    ['cf_claim_amount', 'Claim amount (MMK)', 'number'], ['cf_no_of_documents', 'No. of documents', 'number'], ['cf_console_barcode', 'Console barcode', 'text'], ['cf_dental_or_vision', 'Dental or vision', 'choice'], ['cf_transfer_date', 'Payment (transfer) date', 'date']];
-  function openUpdate(t) {
+    ['cf_claim_amount', 'Claim amount (MMK)', 'number'], ['cf_no_of_documents', 'No. of documents', 'number'], ['cf_console_barcode', 'Console barcode', 'text'], ['cf_dental_or_vision', 'Dental or vision', 'choice'], ['cf_case_uploaded_by', 'Case uploaded by', 'choice'], ['cf_member_name', 'Member name', 'text'], ['cf_claimant_name', 'Claimant name', 'text'], ['cf_company_name', 'Company name', 'text'], ['cf_log_amount', 'LOG amount', 'text'], ['cf_transfer_date', 'Payment (transfer) date', 'date']];
+  function openUpdate(t, toStatus) {
     var dlg = $('update-dialog'), body = clear($('update-body')), save = $('update-save'), err = $('update-error');
     $('update-title').textContent = 'Update ticket ' + t.ticket_id; $('update-what').textContent = t.subject || '';
     show(err, false); save.disabled = true; skeleton(body);
@@ -1131,14 +1095,21 @@ try { document.body.dataset.build = '41'; } catch (e) { /* body not ready: harml
       add(line, inp, btn('Add tag', 'btn', addTag)); add(wrap, tl, chips, line, opts, el('small', 'muted', 'Freshdesk sets the reminder and Case Closed tags by itself. Taking one off can change which reminders the member gets.'));
       grid.appendChild(wrap); draw();
 
+      var needed = d.required || [];
       EDIT_FIELDS.forEach(function (f) {
         if (!(f[0] in d.fields)) return;
         var lab = el('label', null, f[1]), was = d.fields[f[0]] == null ? '' : String(d.fields[f[0]]), i;
-        if (f[2] === 'choice') { i = el('select'); ['', 'None', 'Dental Claim', 'Vision Claim'].forEach(function (o) { i.appendChild(new Option(o || 'Not set', o)); }); }
-        else { i = el('input'); i.type = f[2]; if (f[2] === 'text') i.maxLength = 60; if (f[2] === 'number') { i.min = 0; i.step = f[0] === 'cf_claim_amount' ? 'any' : 1; } }
+        if (f[2] === 'choice') { i = el('select'); var list = ((d.choices || {})[f[0]] || (f[0] === 'cf_dental_or_vision' ? ['None', 'Dental Claim', 'Vision Claim'] : [])).slice(); if (was && list.indexOf(was) < 0) list.unshift(was); [''].concat(list).forEach(function (o) { i.appendChild(new Option(o || 'Not set', o)); }); }
+        else { i = el('input'); i.type = f[2]; if (f[2] === 'text') i.maxLength = { cf_company_name: 200, cf_member_name: 100, cf_claimant_name: 100, cf_log_amount: 40 }[f[0]] || 60; if (f[2] === 'number') { i.min = 0; i.step = f[0] === 'cf_claim_amount' ? 'any' : 1; } }
         if (f[2] === 'date') was = was.slice(0, 10);
-        i.value = was; i.setAttribute('data-was', i.value); inputs[f[0]] = i; lab.appendChild(i); grid.appendChild(lab);
+        i.value = was; i.setAttribute('data-was', i.value); inputs[f[0]] = i; if (needed.indexOf(f[0]) >= 0) lab.setAttribute('data-needed', '1'); lab.appendChild(i); grid.appendChild(lab);
       });
+      // Closing: point at what Freshdesk still wants, before anything is sent.
+      var closing = function () { return String(status.value) === String(d.closed_status); };
+      var missing = function () { return EDIT_FIELDS.filter(function (f) { return needed.indexOf(f[0]) >= 0 && inputs[f[0]] && !inputs[f[0]].value.trim(); }); };
+      var mark = function () { grid.querySelectorAll('[data-needed]').forEach(function (l) { l.classList.toggle('needed', closing() && !l.lastChild.value.trim()); }); };
+      if (toStatus != null) status.value = String(toStatus);
+      grid.addEventListener('input', mark); status.addEventListener('change', mark); mark();
       body.appendChild(grid); save.disabled = false; status.focus();
 
       $('update-form').onsubmit = function (ev) {
@@ -1152,6 +1123,10 @@ try { document.body.dataset.build = '41'; } catch (e) { /* body not ready: harml
         EDIT_FIELDS.forEach(function (f) { var i = inputs[f[0]]; if (!moved(i)) return; if (!i.value) { emptied = f[1]; return; } (out.fields = out.fields || {})[f[0]] = i.value; });
         if (emptied) return fail(emptied + ' cannot be emptied from here. Put a value back, or empty it in Freshdesk.');
         if (!Object.keys(out).length) return fail('Nothing has been changed yet.');
+        if (out.status && closing()) {
+          var gaps = missing().map(function (f) { return f[1]; }).concat(d.required_elsewhere || []);
+          if (gaps.length) return fail('To close this ticket, Freshdesk also needs: ' + gaps.join(', ') + '.' + ((d.required_elsewhere || []).length ? ' Fill in ' + d.required_elsewhere.join(', ') + ' in Freshdesk.' : ''));
+        }
         var label = status.options[status.selectedIndex] ? status.options[status.selectedIndex].text : '';
         if (out.status && !window.confirm('Change ticket ' + t.ticket_id + ' to \u201C' + label + '\u201D?\n\nThe CMS sends no email, but Freshdesk\u2019s own rules may email the member when a status changes.')) return;
         save.disabled = true; show(err, false);
