@@ -442,7 +442,7 @@ test('api flow', async (t) => {
     const adminCookie = adminIn.headers.get('set-cookie').split(';')[0];
     why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie: adminCookie } }), on);
     assert.equal(why.status, 200); const w = await why.json();
-    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 43); assert.ok(!JSON.stringify(w).includes('files.example'));
+    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 44); assert.ok(!JSON.stringify(w).includes('files.example'));
     // a stored answer is used as it is, without asking the file host at all: whole even though the slice says cut off...
     fileVerdict = 'ok'; r = await open(); assert.equal(r.status, 302); assert.equal(ranged(), 0);
     // ...and cut off even when the file host would hand back the whole file
@@ -550,7 +550,7 @@ test('api flow', async (t) => {
   });
 
   await t.test('SLA alerts and patterns need a session, pass checked values, and record who handled an alert', async () => {
-    for (const p of ['/api/sla/alerts', '/api/sla/patterns']) assert.equal((await worker.fetch(req(p), env)).status, 401);
+    for (const p of ['/api/sla/alerts', '/api/sla/patterns', '/api/sla/late']) assert.equal((await worker.fetch(req(p), env)).status, 401);
     calls = [];
     await worker.fetch(req('/api/sla/alerts?insurer=jti', { headers: { cookie } }), env);
     await worker.fetch(req('/api/sla/patterns?insurer=x%27&days=5', { headers: { cookie } }), env);
@@ -558,6 +558,11 @@ test('api flow', async (t) => {
     const sent = (fn) => JSON.parse(calls.find((c) => c.url.endsWith('/rpc/' + fn)).body);
     assert.deepEqual(sent('cms_api_sla_alerts'), { p_insurer: 'jti' });
     assert.deepEqual(sent('cms_api_sla_patterns'), { p_insurer: null, p_days: 30 });
+    await worker.fetch(req('/api/sla/late?insurer=aya_sompo&days=7&rule=aya_processing_t3&type=Dental%20Care', { headers: { cookie } }), env);
+    assert.deepEqual(sent('cms_api_sla_late'), { p_insurer: 'aya_sompo', p_days: 7, p_rule: 'aya_processing_t3', p_type: 'Dental Care' });
+    calls = calls.filter((c) => !c.url.endsWith('/rpc/cms_api_sla_late'));
+    await worker.fetch(req("/api/sla/late?rule=x';--&type=%3Cb%3E&days=1", { headers: { cookie } }), env);
+    assert.deepEqual(sent('cms_api_sla_late'), { p_insurer: null, p_days: 30, p_rule: null, p_type: null });
     const ack = sent('cms_api_sla_ack'); assert.equal(ack.p_id, 12); assert.equal(ack.p_note, 'Called the hospital'); assert.equal(ack.p_undo, false); assert.ok(ack.p_actor.includes('@'));
   });
 

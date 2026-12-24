@@ -1,6 +1,6 @@
 // Ulink Myanmar CMS dashboard. Plain JavaScript, no build step.
 // Version of the dashboard files, raised with every update: document.body.dataset.build shows what is live.
-try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harmless */ }
+try { document.body.dataset.build = '44'; } catch (e) { /* body not ready: harmless */ }
 // Every value from the server is written with textContent, never as HTML.
 (function () {
   'use strict';
@@ -283,16 +283,34 @@ try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harml
     var s = el('select'); s.setAttribute('aria-label', 'Which SLA'); CLOCKS.forEach(function (o) { s.appendChild(new Option(o[1], o[0])); });
     s.value = state.slaClock || ''; s.addEventListener('change', function () { state.slaClock = s.value; redraw(); }); return s;
   }
+  // Why this alert exists: when the clock started, what is still missing, which limit applies, and anything a person should check.
+  function proofLines(x) {
+    var p = x.proof, box = el('div', 'proof'); if (!p) return box;
+    var line = function (label, text, open) { box.appendChild(add(el('div', open ? 'open' : null), el('span', 'muted', label + ': '), el('span', null, text))); };
+    line(p.started, fmt(x.started_at));
+    (p.steps || []).forEach(function (s) { var v = s.at ? fmt(s.at) : s.text || ''; line(s.label, v || 'not recorded', !v); });
+    line('Limit', (p.limit || '') + (p.why ? ' Used because: ' + p.why + '.' : ''));
+    if (x.check) box.appendChild(add(el('div', 'check'), el('span', 'pill amber', 'Please check'), el('span', null, x.check)));
+    return box;
+  }
+  function whyButton(tr, x, cols) {
+    var b = btn('Why?', 'btn tiny why', function (ev) {
+      ev.stopPropagation();
+      var next = tr.nextSibling; if (next && next.classList.contains('proof-row')) { next.parentNode.removeChild(next); b.setAttribute('aria-expanded', 'false'); return; }
+      var row = el('tr', 'plain proof-row'), td = el('td'); td.colSpan = cols; td.appendChild(proofLines(x)); row.appendChild(td); tr.parentNode.insertBefore(row, tr.nextSibling); b.setAttribute('aria-expanded', 'true');
+    }); b.setAttribute('aria-expanded', 'false'); return b;
+  }
   function drawAlerts(box, d) {
     var redraw = function () { drawAlerts(box, d); }, c = d.counts, pick = state.alertPick || 'new';
     clear(box);
     $('page-sub').textContent = 'An alert comes up when a time limit is close (one day before, or 3 to 8 hours for short limits) and again when it passes. It clears by itself when the work is done in Freshdesk. Checked ' + ago(d.at) + '.';
-    var tests = { 'new': function (x) { return !x.ack_at; }, overdue: function (x) { return x.level === 'overdue'; }, soon: function (x) { return x.level === 'soon'; }, handled: function (x) { return !!x.ack_at; } };
-    var names = { 'new': 'Nobody on it yet', overdue: 'Overdue', soon: 'Due soon', handled: 'Being handled' }, tiles = el('div', 'kpis');
-    ['new', 'overdue', 'soon', 'handled'].forEach(function (k) {
-      tiles.appendChild(add(btn('', 'kpi sla-' + (k === 'overdue' ? 'breached' : k) + (pick === k ? ' active' : ''), function () { state.alertPick = k; redraw(); }), el('span', 'n', c[k]), el('span', 'l', names[k])));
+    var tests = { 'new': function (x) { return !x.ack_at; }, overdue: function (x) { return x.level === 'overdue'; }, soon: function (x) { return x.level === 'soon'; }, handled: function (x) { return !!x.ack_at; }, check: function (x) { return !!x.check; } };
+    var names = { 'new': 'Nobody on it yet', overdue: 'Overdue', soon: 'Due soon', handled: 'Being handled', check: 'Please check' }, tiles = el('div', 'kpis');
+    ['new', 'overdue', 'soon', 'check', 'handled'].forEach(function (k) {
+      tiles.appendChild(add(btn('', 'kpi sla-' + (k === 'overdue' ? 'breached' : k) + (pick === k ? ' active' : ''), function () { state.alertPick = k; redraw(); }), el('span', 'n', c[k] || 0), el('span', 'l', names[k])));
     });
     tiles.appendChild(add(el('div', 'kpi still sla-ok'), el('span', 'n', c.cleared), el('span', 'l', 'Cleared, last 7 days'))); box.appendChild(tiles);
+    if (pick === 'check') box.appendChild(el('p', 'muted small', 'Something in Freshdesk is missing or does not match for these, so look at the ticket before counting them as late.'));
     var rows = d.alerts.filter(function (x) { return tests[pick](x) && (!state.slaClock || x.clock === state.slaClock); });
     box.appendChild(add(el('div', 'sla-head'), el('h2', null, names[pick] + ' (' + rows.length + ')'), clockPicker(redraw)));
     if (!rows.length) { box.appendChild(el('div', 'panel empty', 'No alerts here right now.')); return; }
@@ -301,7 +319,7 @@ try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harml
       tr.tabIndex = 0; tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && ev.target === tr) go(); });
       add(who, el('strong', x.member_name ? '' : 'unnamed', x.member_name || 'Name not recorded'), el('small', 'block muted', x.insurer));
       add(no, el('span', null, x.claim_id || 'Ticket ' + x.ticket_id), el('small', 'block muted', (x.claim_id ? 'Ticket ' + x.ticket_id + ', ' : '') + (x.status || '')));
-      add(rule, el('span', null, x.rule)); rule.title = x.text;
+      add(rule, el('span', null, x.rule), add(el('div', 'why-line'), whyButton(tr, x, 6), x.check ? el('span', 'pill amber', 'Please check') : null)); rule.title = x.text;
       var st = { due_at: x.due_at, state: x.level === 'overdue' ? 'breached' : 'soon' }; t.appendChild(el('span', 'pill ' + SLA_STATE[st.state][1], slaWhen(st)));
       on.addEventListener('click', function (ev) { ev.stopPropagation(); });
       var send = function (body, b) {
@@ -337,7 +355,11 @@ try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harml
   }
   // The few sentences worth reading first. Each is only said when there are enough cases behind it.
   function standsOut(p) {
-    var out = [], big = p.rules.filter(function (x) { return x.overdue; }).sort(function (a, b) { return b.overdue - a.overdue; })[0];
+    var out = [], ty = (p.types || []).filter(function (x) { return x.due >= 15; }), all = ty.reduce(function (a, x) { return { due: a.due + x.due, overdue: a.overdue + x.overdue }; }, { due: 0, overdue: 0 });
+    ty.forEach(function (x) { var rest = pct(all.overdue - x.overdue, all.due - x.due); if (x.type !== 'Not recorded' && x.overdue >= 10 && pct(x.overdue, x.due) >= 2 * rest) out.push(x.type + ' claims go over the processing limit ' + pct(x.overdue, x.due) + '% of the time (' + x.overdue + ' of ' + x.due + '), against ' + rest + '% for the others.'); });
+    var move = p.rules.filter(function (x) { return x.before && x.before.due >= 20 && x.due >= 20; }).map(function (x) { return { x: x, a: pct(x.overdue, x.due), z: pct(x.before.overdue, x.before.due) }; });
+    move.filter(function (m) { return Math.abs(m.a - m.z) >= 8; }).sort(function (m, n) { return Math.abs(n.a - n.z) - Math.abs(m.a - m.z); }).slice(0, 3).forEach(function (m) { out.push(m.x.name + ' is getting ' + (m.a > m.z ? 'worse' : 'better') + ': ' + m.a + '% overdue, against ' + m.z + '% in the period before.'); });
+    var big = p.rules.filter(function (x) { return x.overdue; }).sort(function (a, b) { return b.overdue - a.overdue; })[0];
     if (big) out.push(big.name + ' causes the most overdue alerts: ' + big.overdue + ' of ' + p.overdue + '.');
     var worst = p.rules.filter(function (x) { return x.due >= 20 && x.overdue; }).sort(function (a, b) { return b.overdue / b.due - a.overdue / a.due; })[0];
     if (worst && worst !== big) out.push(worst.name + ' goes overdue most often: ' + pct(worst.overdue, worst.due) + '% of the time (' + worst.overdue + ' of ' + worst.due + ').');
@@ -348,9 +370,30 @@ try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harml
     var long = p.overdue ? p.bands.more : 0; if (p.overdue >= 10) out.push(pct(p.bands.d1, p.overdue) + '% of overdue items ran less than a day over the limit; ' + pct(long, p.overdue) + '% ran a week or more over.');
     return out;
   }
+  function dayName(day) { var d = new Date(day + 'T06:00:00Z'); return WEEKDAY[d.getUTCDay() || 7] + ', ' + fmt(day + 'T06:00:00Z').split(',')[0]; }
+  // Opens the overdue items behind one line of the patterns, so anyone can check the number.
+  function openLate(box, insurer, days, name, query) {
+    var key = null; [].slice.call($('insurer').options).forEach(function (o) { if (o.text === insurer) key = o.value; });
+    var back = function () { if (state.slaPat) drawPatterns(box, state.slaPat); };
+    clear(box); box.appendChild(add(el('div', 'sla-head'), el('h2', null, insurer + ': ' + name + ', overdue'), btn('\u2190 Back to the patterns', 'btn', back))); var host = el('div'); box.appendChild(host); skeleton(host); window.scrollTo(0, 0);
+    api('/sla/late?' + (key ? 'insurer=' + encodeURIComponent(key) + '&' : '') + 'days=' + days + '&' + query).then(function (d) {
+      if (!host.parentNode || state.page !== 'sla') return;
+      clear(host);
+      if (!d.rows.length) { host.appendChild(el('div', 'panel empty', 'Nothing was overdue here.')); return; }
+      host.appendChild(el('p', 'muted small', d.total + ' in the last ' + days + ' days. Not done yet first, then the latest finished.' + (d.total > d.rows.length ? ' The first ' + d.rows.length + ' are shown.' : '')));
+      host.appendChild(table(['Member', 'Claim or ticket', 'SLA', 'Due by', 'Time'], d.rows.map(function (x) {
+        var tr = el('tr'), who = el('td'), no = el('td'), rule = el('td'), t = el('td'), go = function () { if (x.case_id) location.hash = '#/case/' + x.case_id; };
+        tr.tabIndex = 0; tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && ev.target === tr) go(); });
+        add(who, el('strong', x.member_name ? '' : 'unnamed', x.member_name || 'Name not recorded')); add(no, el('span', null, x.claim_id || 'Ticket ' + x.ticket_id), el('small', 'block muted', (x.claim_id ? 'Ticket ' + x.ticket_id + ', ' : '') + (x.status || '')));
+        add(rule, el('span', null, x.rule), add(el('div', 'why-line'), whyButton(tr, x, 5), x.check ? el('span', 'pill amber', 'Please check') : null)); t.appendChild(el('span', 'pill ' + SLA_STATE[x.state][1], slaWhen(x)));
+        return add(tr, who, no, rule, el('td', null, slaDue(x)), t);
+      }))).classList.add('sla-open');
+    }).catch(function (e) { if (e.message !== 'signed out' && host.parentNode) { clear(host); host.appendChild(el('div', 'panel empty', 'Could not load this list. Try again in a moment.')); } });
+  }
+  function opens(tr, go) { tr.className = ''; tr.tabIndex = 0; tr.title = 'See these tickets'; tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') go(); }); return tr; }
   function drawPatterns(box, d) {
     clear(box);
-    $('page-sub').textContent = 'Every time limit that came due in the last ' + d.days + ' days, worked out from Freshdesk, so it also covers the time before alerts existed. Claims waiting for documents are not counted.';
+    $('page-sub').textContent = 'Every time limit that came due in the last ' + d.days + ' days, worked out from Freshdesk, so it also covers the time before alerts existed. Claims waiting for documents are not counted. Click a line to see the tickets behind it.';
     var days = el('div', 'tabs small-tabs');
     [7, 30, 90].forEach(function (n) { var b = btn('Last ' + n + ' days', ' ', function () { state.slaDays = n; loadPatterns(n).then(function (x) { if (state.page === 'sla' && state.slaTab === 'patterns') drawPatterns(box, x); }).catch(function () { toast('Could not load that period.'); }); }); if (d.days === n) b.setAttribute('aria-current', 'true'); days.appendChild(b); });
     box.appendChild(add(el('div', 'sla-head'), el('span', 'muted small', 'Choose one insurer at the top of the page to see it alone.'), days));
@@ -360,12 +403,27 @@ try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harml
       var tiles = el('div', 'kpis');
       [['ok', p.due, 'Time limits that came due'], ['soon', p.warned, 'Reached the due-soon alert'], ['breached', p.overdue, 'Went overdue'], ['breached', pct(p.overdue, p.due) + '%', 'Share that went overdue'], ['breached', p.open, 'Overdue and still not done']].forEach(function (t) { tiles.appendChild(add(el('div', 'kpi still sla-' + t[0]), el('span', 'n', t[1]), el('span', 'l', t[2]))); });
       box.appendChild(tiles);
+      var next = (p.coming || []).filter(function (x) { return x.n; });
+      if (next.length) {
+        var top = Math.max.apply(null, next.map(function (x) { return x.n; }));
+        var ct = table(['Limits coming up', 'Open items', 'Which SLA'], next.map(function (x) {
+          var td = el('td', 'meter'), track = el('span', 'track'), fill = el('span', 'fill'); fill.style.width = 100 * x.n / top + '%'; track.setAttribute('aria-hidden', 'true');
+          return add(el('tr', 'plain'), el('td', null, dayName(x.day)), add(td, el('strong', null, x.n), add(track, fill)), el('td', 'muted small', x.rules));
+        })); ct.classList.add('sla-rules', 'sla-coming'); box.appendChild(ct);
+      }
       var say = standsOut(p); if (say.length) { var ul = el('ul', 'help-list'); say.forEach(function (x) { ul.appendChild(el('li', null, x)); }); box.appendChild(add(el('div', 'panel sla-say'), el('h3', null, 'What stands out'), ul)); }
       var max = Math.max.apply(null, p.rules.map(function (x) { return 100 * x.overdue / x.due; }).concat([1]));
-      var t = table(['SLA', 'Went overdue', 'Due-soon alerts', 'Still not done', 'Usual delay'], p.rules.map(function (x) {
-        return add(el('tr', 'plain'), add(el('td'), el('strong', null, x.name)), meter(x.overdue, x.due, max), el('td', null, x.warned), el('td', x.open ? 'sla-bad' : null, x.open), el('td', null, x.late_days == null ? '\u2013' : x.late_days + ' days'));
+      var t = table(['SLA', 'Went overdue', 'Period before', 'Due-soon alerts', 'Still not done', 'Usual delay'], p.rules.map(function (x) {
+        var row = el('tr', 'plain'), b4 = x.before && x.before.due ? pct(x.before.overdue, x.before.due) + '%' : '\u2013';
+        if (x.overdue) opens(row, function () { openLate(box, p.insurer, d.days, x.name, 'rule=' + x.key); });
+        return add(row, add(el('td'), el('strong', null, x.name)), meter(x.overdue, x.due, max), el('td', null, b4), el('td', null, x.warned), el('td', x.open ? 'sla-bad' : null, x.open), el('td', null, x.late_days == null ? '\u2013' : x.late_days + ' days'));
       })); t.classList.add('sla-rules', 'sla-pat'); box.appendChild(t);
       var g = el('div', 'pat-grid'), b = p.bands || {};
+      if ((p.types || []).length > 1) {
+        var tm = Math.max.apply(null, p.types.map(function (x) { return 100 * x.overdue / x.due; }).concat([1]));
+        var tt = table(['Claim type (claim processing)', 'Went overdue'], p.types.map(function (x) { var row = add(el('tr', 'plain'), el('td', null, x.type), meter(x.overdue, x.due, tm)); return x.overdue ? opens(row, function () { openLate(box, p.insurer, d.days, x.type + ' claims, claim processing', 'type=' + encodeURIComponent(x.type)); }) : row; }));
+        tt.classList.add('sla-rules'); g.appendChild(tt);
+      }
       g.appendChild(meterTable('Day it arrived', (p.weekdays || []).map(function (x) { return [WEEKDAY[x.day], x.overdue, x.due]; })));
       if ((p.hours || []).length) g.appendChild(meterTable('Time it arrived (replies, complaints, LOG)', p.hours.map(function (x) { return [BAND[x.band], x.overdue, x.due]; })));
       g.appendChild(meterTable('Week the limit came due', (p.weeks || []).map(function (x) { return ['From ' + fmt(x.week + 'T06:00:00Z').split(',')[0], x.overdue, x.due]; })));
@@ -433,8 +491,9 @@ try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harml
       var card = clear($('sla-card')); card.appendChild(el('h2', null, 'SLA'));
       list.slice(0, 8).forEach(function (x) {
         var row = el('div', 'sla-line'), left = el('div');
-        add(left, el('strong', null, x.rule), el('small', 'block muted', 'Ticket ' + x.ticket_id + (x.stopped_at ? '' : ', due by ' + slaDue(x))), x.hint && !x.stopped_at ? el('small', 'block muted', x.hint) : null);
-        left.title = x.text; add(row, left, el('span', 'pill ' + SLA_STATE[x.state][1], slaWhen(x))); card.appendChild(row);
+        add(left, el('strong', null, x.rule), el('small', 'block muted', 'Ticket ' + x.ticket_id + (x.stopped_at ? '' : ', due by ' + slaDue(x))), x.hint && !x.stopped_at && !x.proof ? el('small', 'block muted', x.hint) : null);
+        left.title = x.text; if (x.proof && !x.stopped_at) { var why = el('details', 'why-fold'); add(why, el('summary', null, 'Why?'), proofLines(x)); left.appendChild(why); }
+        add(row, left, el('span', 'pill ' + SLA_STATE[x.state][1], slaWhen(x))); card.appendChild(row);
       });
       show(card, true);
     }).catch(function () { /* the case itself still works without this card */ });
@@ -469,7 +528,7 @@ try { document.body.dataset.build = '43'; } catch (e) { /* body not ready: harml
     var cards = [
       ['Where to start', ['All cases: every case in one list, open and closed. Search also looks through all of them.', 'Act now: cases waiting on Ulink that are late or have an unhappy member. Work these first.', 'Ulink\u2019s turn: everything where the next step is ours. Act now is a part of it.', 'Open cases: every case with a ticket still open. Ulink\u2019s turn is a part of it.']],
       ['Replying to a member', ['The CMS only drafts replies. It never sends an email.', 'Read the draft, change it if you need to, then press Copy and open ticket. Paste it into the reply box in Freshdesk and send it from there.', 'Add an internal note saves a private note on the ticket, signed with your name. The member never sees it.']],
-      ['SLA alerts', ['Alerts: time limits that are close or have passed. Press I\u2019m on it so the team knows someone has it. The alert clears by itself when the work is done in Freshdesk.', 'Alert patterns: where, when and why limits are missed, for each insurer.', 'Working days are Monday to Friday, without Myanmar public holidays. A limit runs to the end of its last day, Myanmar time.', 'Claim processing starts when the documents are complete. It stops counting while we wait for more documents.', 'Click a line to open the case.']],
+      ['SLA alerts', ['Alerts: time limits that are close or have passed. Press I\u2019m on it so the team knows someone has it. The alert clears by itself when the work is done in Freshdesk.', 'Press Why? to see when the clock started, what is still missing and which limit applies. Please check means something in Freshdesk is missing or does not match.', 'Alert patterns: what is coming up, and where, when and why limits are missed, for each insurer. Click a line to see the tickets.', 'Working days are Monday to Friday, without Myanmar public holidays. A limit runs to the end of its last day, Myanmar time.', 'Claim processing starts when the documents are complete. It stops counting while we wait for more documents.', 'Click a line to open the case.']],
       ['Updating a ticket', ['On a case, press Update ticket to change the status, priority, type, tags or claim details. It is saved straight to Freshdesk.', 'The CMS sends no email, but Freshdesk\u2019s own rules may email the member when a status changes.', 'New tickets are created in Freshdesk, not here.', 'Changes from the CMS lists who changed what.']],
       ['Following up', ['Complaints: open cases that include a complaint ticket.', 'Links to check: tickets the system thinks belong together but wants a person to confirm.', 'Overdue in Freshdesk: tickets Freshdesk itself has marked overdue.']],
       ['Closing', ['Assess after 3 reminders: the third reminder went out and the member has not answered. These are not closed: the claim is assessed in IAS with the documents available, and the ticket closes after that.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],

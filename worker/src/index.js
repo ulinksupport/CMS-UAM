@@ -7,7 +7,7 @@ import { verifyPassword, signSession, readSession, parseCookies, pickMailbox } f
 
 const COOKIE = 'cms_session';
 // Raised with every update, and returned by /api/me, so anyone can see which version is actually live.
-const BUILD = 43;
+const BUILD = 44;
 const SESSION_HOURS = 12;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -686,6 +686,12 @@ export default {
         const insurer = url.searchParams.get('insurer'), args = { p_insurer: insurer && /^[a-z0-9_]{1,40}$/.test(insurer) ? insurer : null };
         if (path === '/api/sla/alerts') return json(await rpc(env, 'cms_api_sla_alerts', args));
         return json(await rpc(env, 'cms_api_sla_patterns', { ...args, p_days: [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30 }));
+      }
+      if (path === '/api/sla/late' && request.method === 'GET') {
+        // The overdue items behind one line of the patterns page.
+        const q = url.searchParams, insurer = q.get('insurer'), rule = q.get('rule'), type = q.get('type');
+        return json(await rpc(env, 'cms_api_sla_late', { p_insurer: insurer && /^[a-z0-9_]{1,40}$/.test(insurer) ? insurer : null, p_days: [7, 30, 90].includes(Number(q.get('days'))) ? Number(q.get('days')) : 30,
+          p_rule: rule && /^[a-z0-9_]{1,40}$/.test(rule) ? rule : null, p_type: type && /^[A-Za-z ]{2,40}$/.test(type) ? type : null }));
       }
       const ackId = path.match(/^\/api\/sla\/alerts\/(\d{1,12})\/handled$/);
       if (ackId && request.method === 'POST') {

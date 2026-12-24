@@ -710,3 +710,9 @@ a.file.twin { border-style: dashed; } a.file.twin .file-note { color: #8a5a00; f
 .pat-grid > .panel { margin: 0; }
 .sheet-grid label.needed::before { content: 'Needed to close'; font-size: 11px; font-weight: 700; color: var(--red); order: -1; }
 .sheet-grid label.needed input, .sheet-grid label.needed select { border-color: var(--red); }
+
+/* Update 44: proof behind each alert */
+.why-line { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; margin-top: 5px; } .why-line .pill { margin: 0; } .kpi.sla-check { border-top-color: var(--amber); }
+.proof { display: grid; gap: 4px; font-size: 13.5px; } .proof .open span:last-child { color: var(--red); font-weight: 600; } .proof .check { display: flex; gap: 8px; align-items: baseline; flex-wrap: wrap; margin-top: 4px; } .proof .check span:last-child { flex: 1 1 200px; }
+.page-table tr.proof-row td { background: #f7fafd; white-space: normal; } .sla-coming { margin-bottom: 14px; }
+@media (max-width: 680px) { .page-table tr.proof-row td:nth-child(1) { display: table-cell; } .sla-coming td:nth-child(3), .sla-coming th:nth-child(3), .sla-pat td:nth-child(4), .sla-pat th:nth-child(4) { display: none; } }
