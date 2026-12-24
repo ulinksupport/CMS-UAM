@@ -7,7 +7,7 @@ import { verifyPassword, signSession, readSession, parseCookies, pickMailbox } f
 
 const COOKIE = 'cms_session';
 // Raised with every update, and returned by /api/me, so anyone can see which version is actually live.
-const BUILD = 39;
+const BUILD = 40;
 const SESSION_HOURS = 12;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -363,9 +363,11 @@ async function fdType(env, request, ticket, session) {
   return json(r.ok ? { ok: true, type: b.type } : { ok: false, error: fdProblem(r) });
 }
 
+// Off since 24 Dec 2026: the CMS drafts replies and the team sends them from Freshdesk. The switch is write_settings.reply_enabled.
 async function fdReply(env, request, ticket, session) {
   const gate = await fdGate(env, ticket, session);
   if (gate.stop) return gate.stop;
+  if (gate.check.reply_enabled !== true) return json({ ok: false, error: 'Emails are not sent from the CMS. Copy the draft and send it from Freshdesk.' }, 403);
   let text = '';
   let cc = [];
   let status = null;
@@ -562,6 +564,11 @@ export default {
         return json(await rpc(env, 'cms_api_summary', { p_insurer: url.searchParams.get('insurer') || null }));
       }
 
+      if (path === '/api/sla' && request.method === 'GET') {
+        const insurer = url.searchParams.get('insurer');
+        return json(await rpc(env, 'cms_api_sla', { p_insurer: insurer && /^[a-z0-9_]{1,40}$/.test(insurer) ? insurer : null, p_days: [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30 }));
+      }
+
       if (path === '/api/cases' && request.method === 'GET') {
         const tab = url.searchParams.get('tab') || 'open';
         return json(await rpc(env, 'cms_api_cases', {
@@ -583,6 +590,12 @@ export default {
           return json({ error: 'not_found', moved_to: (moved && moved.moved_to) || null }, 404);
         }
         return json(data);
+      }
+
+      m = path.match(/^\/api\/cases\/([^/]+)\/sla$/);
+      if (m && request.method === 'GET') {
+        if (!UUID.test(m[1])) return json({ error: 'bad_request' }, 400);
+        return json((await rpc(env, 'cms_api_sla_case', { p_case: m[1] })) || []);
       }
 
       // Every other case of the same member, newest first.

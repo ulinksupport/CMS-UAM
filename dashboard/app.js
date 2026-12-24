@@ -1,6 +1,6 @@
 // Ulink Myanmar CMS dashboard. Plain JavaScript, no build step.
 // Version of the dashboard files, raised with every update: document.body.dataset.build shows what is live.
-try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harmless */ }
+try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harmless */ }
 // Every value from the server is written with textContent, never as HTML.
 (function () {
   'use strict';
@@ -12,9 +12,9 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
   var MENU = [
     ['Everything', [['all', 'All cases', '\u2630', 'tab']]],
     ['Work queue', [['act', 'Act now', '\u26A1', 'tab'], ['turn', 'Ulink\u2019s turn', '\u21A9', 'tab'], ['open', 'Open cases', '\u25A4', 'tab']]],
-    ['Follow up', [['complaints', 'Complaints', '\u2691', 'tab'], ['unlinked', 'Links to check', '\u26D3', 'tab'], ['overdue', 'Overdue', '\u23F0', 'tab']]],
+    ['Follow up', [['complaints', 'Complaints', '\u2691', 'tab'], ['unlinked', 'Links to check', '\u26D3', 'tab'], ['overdue', 'Overdue', '\u23F0', 'tab'], ['sla', 'SLA', '\u23F1', 'page']]],
     ['Closing', [['due', 'Assess after 3 reminders', '\u2713', 'page'], ['close', 'Ready to close', '\u2714', 'tab'], ['stale', 'Quiet 60+ days', '\u263E', 'tab']]],
-    ['Records', [['closed', 'Closed cases', '\u25A3', 'tab'], ['sent', 'Sent from the CMS', '\u2709', 'page']]],
+    ['Records', [['closed', 'Closed cases', '\u25A3', 'tab'], ['sent', 'Changes from the CMS', '\u270E', 'page']]],
     ['Help', [['help', 'Shortcuts and guide', '?', 'page']]]
   ];
   // One line under the list title saying exactly which cases the list holds, so nobody has to guess what is left out.
@@ -173,8 +173,8 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
       group[1].forEach(function (it) {
         var b = el('button', 'side-link' + (here === it[0] ? ' current' : '')); b.type = 'button'; b.title = it[1];
         add(b, el('span', 'ico', it[2]), el('span', 'lbl', it[1]));
-        var n = it[0] === 'due' ? state.dueCount : s[it[0]];
-        if ((it[3] === 'tab' && n != null) || (it[0] === 'due' && n != null)) b.appendChild(el('span', 'cnt' + ((it[0] === 'act' || it[0] === 'overdue') && n > 0 ? ' hot' : ''), String(n)));
+        var n = it[0] === 'due' ? state.dueCount : it[0] === 'sla' ? state.slaLate : s[it[0]];
+        if ((it[3] === 'tab' && n != null) || ((it[0] === 'due' || it[0] === 'sla') && n != null)) b.appendChild(el('span', 'cnt' + ((it[0] === 'act' || it[0] === 'overdue' || it[0] === 'sla') && n > 0 ? ' hot' : ''), String(n)));
         if (here === it[0]) b.setAttribute('aria-current', 'page');
         b.addEventListener('click', function () { menuOpen(false); if (it[3] === 'page') location.hash = '#/' + it[0]; else setTab(it[0]); });
         nav.appendChild(b);
@@ -260,13 +260,100 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
     }));
     host.appendChild(wrap);
   }
+  // ---------- SLA ----------
+  var SLA_STATE = { breached: ['Overdue', 'red'], soon: ['Due soon', 'amber'], ok: ['On track', 'green'], paused: ['Waiting for documents', 'grey'], met: ['On time', 'green'], late: ['Late', 'red'] };
+  function span(ms) {
+    var m = Math.max(1, Math.round(Math.abs(ms) / 60000)), h = Math.round(m / 60), d = Math.round(h / 24);
+    return m < 60 ? m + ' min' : h < 48 ? h + (h === 1 ? ' hour' : ' hours') : d + ' days';
+  }
+  function slaWhen(x) {
+    var due = new Date(x.due_at).getTime(), end = x.stopped_at ? new Date(x.stopped_at).getTime() : Date.now();
+    if (x.state === 'paused') return 'Not counting now';
+    if (x.stopped_at) return end < due ? 'Done on time' : 'Done ' + span(end - due) + ' late';
+    return end < due ? span(due - end) + ' left' : span(end - due) + ' late';
+  }
+  // A limit counted in days ends at midnight, so show the last day itself and not 00:00 of the day after.
+  function slaDue(x) { return fmt(new Date(new Date(x.due_at).getTime() - 60000).toISOString()); }
+  function share(met, late) { return met + late ? Math.round(100 * met / (met + late)) + '%' : '\u2013'; }
+  function loadSla(days) {
+    var q = [state.insurer ? 'insurer=' + encodeURIComponent(state.insurer) : '', 'days=' + (days || state.slaDays || 30)].filter(Boolean).join('&'), who = state.insurer;
+    return api('/sla?' + q).then(function (d) { if (state.insurer === who) { state.sla = d; state.slaLate = d.counts.breached; renderMenu(); } return d; });
+  }
+  function pageSla(box) {
+    if (!state.sla) skeleton(box); else drawSla(box, state.sla);
+    loadSla().then(function (d) { if (state.page === 'sla') drawSla(box, d); })
+      .catch(function (e) { if (e.message !== 'signed out' && !state.sla) { clear(box); box.appendChild(el('div', 'panel empty', 'Could not load the SLA page. Try again in a moment.')); } });
+  }
+  function drawSla(box, d) {
+    clear(box);
+    $('page-sub').textContent = 'Worked out from Freshdesk, ' + ago(d.at) + '. Working days are Monday to Friday, without Myanmar public holidays.';
+    var tiles = el('div', 'kpis'), c = d.counts, pick = state.slaPick || 'all';
+    [['breached', c.breached, 'Overdue now'], ['soon', c.soon, 'Due soon'], ['ok', c.ok, 'On track'], ['paused', c.paused, 'Waiting for documents'], ['met', share(c.met, c.late), 'Done on time, last ' + d.days + ' days']].forEach(function (t) {
+      var can = t[0] === 'breached' || t[0] === 'soon';
+      var n = can ? btn('', 'kpi sla-' + t[0] + (pick === t[0] ? ' active' : ''), function () { state.slaPick = pick === t[0] ? 'all' : t[0]; drawSla(box, d); }) : el('div', 'kpi still sla-' + t[0]);
+      add(n, el('span', 'n', t[1]), el('span', 'l', t[2])); tiles.appendChild(n);
+    });
+    box.appendChild(tiles);
+
+    var head = el('div', 'sla-head'), clocks = el('select'); clocks.setAttribute('aria-label', 'Which SLA');
+    [['', 'All SLAs'], ['ack', 'First reply'], ['processing', 'Claim processing'], ['settlement', 'Claim settlement'], ['complaint', 'Complaint'], ['log', 'LOG']].forEach(function (o) { clocks.appendChild(new Option(o[1], o[0])); });
+    clocks.value = state.slaClock || ''; clocks.addEventListener('change', function () { state.slaClock = clocks.value; drawSla(box, d); });
+    var rows = d.open.filter(function (x) { return (pick === 'all' || x.state === pick) && (!state.slaClock || x.clock === state.slaClock); });
+    add(head, el('h2', null, (pick === 'breached' ? 'Overdue' : pick === 'soon' ? 'Due soon' : 'Due soon and overdue') + ' (' + rows.length + ')'), clocks); box.appendChild(head);
+    if (!rows.length) box.appendChild(el('div', 'panel empty', 'Nothing here right now.'));
+    else box.appendChild(table(['Member', 'Claim or ticket', 'SLA', 'Due by', 'Time'], rows.map(function (x) {
+      var tr = el('tr'); tr.tabIndex = 0;
+      var go = function () { if (x.case_id) location.hash = '#/case/' + x.case_id; };
+      tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') go(); });
+      var who = el('td'), no = el('td'), rule = el('td'), t = el('td');
+      add(who, el('strong', x.member_name ? '' : 'unnamed', x.member_name || 'Name not recorded'), el('small', 'block muted', x.insurer));
+      add(no, el('span', null, x.claim_id || 'Ticket ' + x.ticket_id), el('small', 'block muted', (x.claim_id ? 'Ticket ' + x.ticket_id + ', ' : '') + (x.status || '')));
+      add(rule, el('span', null, x.rule), x.hint ? el('small', 'block muted', x.hint) : null);
+      add(t, el('span', 'pill ' + SLA_STATE[x.state][1], slaWhen(x)));
+      return add(tr, who, no, rule, el('td', null, slaDue(x)), t);
+    }))).classList.add('sla-open');
+
+    var bar = el('div', 'sla-head'), days = el('div', 'tabs small-tabs');
+    [7, 30, 90].forEach(function (n) { var b = btn('Last ' + n + ' days', ' ', function () { state.slaDays = n; loadSla(n).then(function (x) { if (state.page === 'sla') drawSla(box, x); }).catch(function () { toast('Could not load that period.'); }); }); if (d.days === n) b.setAttribute('aria-current', 'true'); days.appendChild(b); });
+    add(bar, el('h2', null, 'Results by SLA'), days); box.appendChild(bar);
+    var names = d.rules.map(function (x) { return x.insurer; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
+    names.forEach(function (name) {
+      var t = table([name, 'Overdue now', 'Due soon', 'On track', 'Done on time', 'Usual time'], d.rules.filter(function (x) { return x.insurer === name; }).map(function (x) {
+        var tr = el('tr', 'plain'), what = el('td'), n = x.met + x.late, res = el('td');
+        add(what, el('strong', null, x.name), el('small', 'block muted', x.text));
+        add(res, el('strong', null, share(x.met, x.late)), n ? el('small', 'block muted', x.met + ' of ' + n) : null);
+        return add(tr, what, el('td', x.breached ? 'sla-bad' : null, x.breached), el('td', null, x.soon), el('td', null, x.ok), res, el('td', null, x.typical_days == null ? '\u2013' : x.typical_days + ' days'));
+      })); t.classList.add('sla-rules'); box.appendChild(t);
+    });
+    if (d.weeks.length) {
+      box.appendChild(add(el('div', 'sla-head'), el('h2', null, 'Done on time, week by week')));
+      var w = table(['Week starting', 'Done on time', 'On time', 'Late'], d.weeks.slice().reverse().map(function (x) {
+        return add(el('tr', 'plain'), el('td', null, fmt(x.week + 'T06:00:00Z').split(',')[0]), add(el('td'), el('strong', null, share(x.met, x.late))), el('td', null, x.met), el('td', null, x.late));
+      })); w.classList.add('sla-rules'); box.appendChild(w);
+    }
+    box.appendChild(el('p', 'muted small', 'Usual time is the middle value in calendar days. Freshdesk rarely records the payment date, so Claim settlement uses the day the ticket closed. Voided claims, provider-portal notices and test tickets are not counted.'));
+  }
+  // The clocks of the open case, in the side column.
+  function loadCaseSla(id) {
+    show($('sla-card'), false);
+    api('/cases/' + id + '/sla').then(function (list) {
+      if (state.caseId !== id || !Array.isArray(list) || !list.length) return;
+      var card = clear($('sla-card')); card.appendChild(el('h2', null, 'SLA'));
+      list.slice(0, 8).forEach(function (x) {
+        var row = el('div', 'sla-line'), left = el('div');
+        add(left, el('strong', null, x.rule), el('small', 'block muted', 'Ticket ' + x.ticket_id + (x.stopped_at ? '' : ', due by ' + slaDue(x))), x.hint && !x.stopped_at ? el('small', 'block muted', x.hint) : null);
+        left.title = x.text; add(row, left, el('span', 'pill ' + SLA_STATE[x.state][1], slaWhen(x))); card.appendChild(row);
+      });
+      show(card, true);
+    }).catch(function () { /* the case itself still works without this card */ });
+  }
   function pageSent(box) {
     skeleton(box);
     api('/writes').then(function (d) {
       if (state.page !== 'sent') return;
       clear(box);
-      $('page-sub').textContent = 'Every reply, note, status change and test made from the CMS, with who did it and whether Freshdesk accepted it.';
-      if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'Nothing has been sent from the CMS yet.')); return; }
+      $('page-sub').textContent = 'Every note, status change and new ticket made from the CMS, with who did it and whether Freshdesk accepted it.';
+      if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'Nothing has been changed from the CMS yet.')); return; }
       var what = { reply: 'Reply sent', status: 'Status changed', note: 'Internal note added', fields: 'Closing fields filled in', create: 'Ticket created', type: 'Ticket type changed', create_test: 'Test ticket created', delete_test: 'Test ticket deleted' };
       box.appendChild(table(['When', 'Who', 'What', 'Ticket', 'Result'], d.rows.map(function (r) {
         var tr = el('tr');
@@ -282,7 +369,8 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
     clear(box); $('page-sub').textContent = 'How the lists work, and the keys that save time.';
     var cards = [
       ['Where to start', ['All cases: every case in one list, open and closed. Search also looks through all of them.', 'Act now: cases waiting on Ulink that are late or have an unhappy member. Work these first.', 'Ulink\u2019s turn: everything where the next step is ours. Act now is a part of it.', 'Open cases: every case with a ticket still open. Ulink\u2019s turn is a part of it.']],
-      ['Replying from the CMS', ['Add an internal note saves a private note on the ticket, signed with your name. The member never sees it.', 'Reply on a case sends a real email through Freshdesk, and the member\u2019s answer comes back to the same ticket.', 'The From address is chosen for you: the address the last reply on that ticket came from, or the one the team uses for that kind of ticket.', 'Your sign-off and the standard footer are added below what you write. The preview shows them before you send.', 'Everything sent is listed under Sent from the CMS.']],
+      ['Replying to a member', ['The CMS only drafts replies. It never sends an email.', 'Read the draft, change it if you need to, then press Copy and open ticket. Paste it into the reply box in Freshdesk and send it from there.', 'Add an internal note saves a private note on the ticket, signed with your name. The member never sees it.']],
+      ['SLA', ['Overdue: the time limit has passed. Due soon: it runs out within a day (3 hours for an urgent LOG).', 'Working days are Monday to Friday, without Myanmar public holidays. A limit runs to the end of its last day, Myanmar time.', 'Claim processing starts when the documents are complete. It stops counting while we wait for more documents.', 'Click a line to open the case.']],
       ['Following up', ['Complaints: open cases that include a complaint ticket.', 'Links to check: tickets the system thinks belong together but wants a person to confirm.', 'Overdue in Freshdesk: tickets Freshdesk itself has marked overdue.']],
       ['Closing', ['Assess after 3 reminders: the third reminder went out and the member has not answered. These are not closed: the claim is assessed in IAS with the documents available, and the ticket closes after that.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],
       ['On a case', ['Story is the short version; Everything shows every email and note in full.', 'Other cases for this member lists the same person\u2019s other claims, complaints and NOC tickets, newest first.', 'Every email appears in the Story. Lines marked Original wording were not summarised.', 'Ask about this case answers only from that case\u2019s own emails and notes.']],
@@ -292,7 +380,7 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
     cards.forEach(function (c) { var p = el('div', 'panel'), ul = el('ul', 'help-list'); p.appendChild(el('h2', null, c[0])); c[1].forEach(function (x) { ul.appendChild(el('li', null, x)); }); p.appendChild(ul); grid.appendChild(p); });
     box.appendChild(grid);
   }
-  var PAGES = { due: ['Third reminder passed: assess in IAS', pageDue], sent: ['Sent from the CMS', pageSent], help: ['Shortcuts and guide', pageHelp] };
+  var PAGES = { due: ['Third reminder passed: assess in IAS', pageDue], sla: ['SLA', pageSla], sent: ['Changes from the CMS', pageSent], help: ['Shortcuts and guide', pageHelp] };
   function renderTabs() {
     var nav = clear($('tabs'));
     TABS.forEach(function (t) {
@@ -416,7 +504,7 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
   }
   $('prev').addEventListener('click', function () { state.offset = Math.max(0, state.offset - PAGE); loadList(); });
   $('next').addEventListener('click', function () { state.offset += PAGE; loadList(); });
-  $('insurer').addEventListener('change', function () { state.insurer = this.value; state.offset = 0; remember(); if (state.caseId) location.hash = ''; else { loadSummary(); loadList(); } });
+  $('insurer').addEventListener('change', function () { state.insurer = this.value; state.offset = 0; remember(); state.sla = null; if (state.page !== 'sla') loadSla().catch(function () {}); if (state.page === 'sla') { route(); loadSummary(); } else if (state.caseId) location.hash = ''; else { loadSummary(); loadList(); } });
   $('search').addEventListener('input', function () {
     var v = this.value.trim();
     clearTimeout(searchTimer);
@@ -591,111 +679,29 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
       });
     }).catch(function (e) { if (e.message !== 'signed out') toast('Could not reach Freshdesk. Nothing was changed.'); }).then(function () { button.disabled = false; button.removeAttribute('data-sure'); button.textContent = 'Close ticket ' + ticket + ' now'; });
   }
-  // A case can hold several open tickets (a claim, its complaint, its NOC), each with its own recipient and address.
-  // The reply starts on the ticket whose last message is still unanswered, and the agent can switch before writing.
-  function replyTickets() {
-    var open = state.data.tickets.filter(function (t) { return !t.is_final; });
-    return open.sort(function (a, b) { return (b.needs_reply ? 1 : 0) - (a.needs_reply ? 1 : 0) || new Date(b.latest_incoming_at || b.updated_at) - new Date(a.latest_incoming_at || a.updated_at); });
+  // The CMS drafts replies and never sends them (decision of 22 Dec 2026). The agent copies the text into Freshdesk.
+  // What the agent typed is kept while the page is open, so a refresh of the case does not lose it.
+  var drafts = {};
+  function draftTicket() {
+    var open = state.data.tickets.filter(function (t) { return !t.is_final && t.web_url && /^https:\/\/[a-z0-9-]+\.freshdesk\.com\//.test(t.web_url) && !/^P\.Portal/.test(t.type || ''); });
+    return open.sort(function (a, b) { return (b.needs_reply ? 1 : 0) - (a.needs_reply ? 1 : 0) || new Date(b.latest_incoming_at || b.updated_at) - new Date(a.latest_incoming_at || a.updated_at); })[0] || null;
   }
-  function openComposer(draft, ticketId) {
-    var choices = replyTickets(), t = choices.filter(function (x) { return x.ticket_id === ticketId; })[0] || choices[0] || liveTicket(), box = $('reply-card');
-    if (!t) return;
-    show(box, true); clear(box);
-    add(box, el('h2', null, 'Reply from the CMS'));
-    skeleton(box);
-    var caseId = state.caseId;
-    api('/tickets/' + t.ticket_id + '/compose').then(function (c) {
-      if (state.caseId !== caseId) return;
-      clear(box); add(box, el('h2', null, 'Reply on ticket ' + t.ticket_id + (t.type ? ' (' + t.type + ')' : '')));
-      if (choices.length > 1) {
-        var pick = el('select', 'compose-ticket'); pick.setAttribute('aria-label', 'Which ticket to reply on');
-        choices.forEach(function (x) { var o = new Option('Ticket ' + x.ticket_id + (x.type ? ' \u00B7 ' + x.type : '') + (x.needs_reply ? ' \u00B7 waiting for our reply' : ''), x.ticket_id); o.selected = x.ticket_id === t.ticket_id; pick.appendChild(o); });
-        pick.addEventListener('change', function () { openComposer(draft, Number(pick.value)); });
-        add(box, el('p', 'compose-which', 'This case has ' + choices.length + ' open tickets. The reply goes on the one chosen here, to that ticket\u2019s own recipient.'), pick);
-      }
-      if (!c || !c.allowed) { box.appendChild(el('p', 'muted', (c && c.error) || 'Sending from the CMS is not switched on for this ticket.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); return; }
-      if (!c.from || !c.to) { box.appendChild(el('p', 'muted', !c.to ? 'This ticket has no requester email address, so there is nobody to send to.' : 'The CMS could not work out which address this reply should come from. Send this one from Freshdesk and tell IT the ticket number.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); return; }
-      var dl = el('dl', 'compose-meta'), fromDd = el('dd', null, (c.from_name ? c.from_name + ' ' : '') + c.from);
-      // Say why this address, so the agent can see it is the one the team uses for this ticket.
-      var why = { earlier: 'the address the last reply on this ticket came from', ticket: 'the mailbox this ticket arrived on', rule: 'the address the team uses for ' + (c.ticket_type ? c.ticket_type + ' tickets' : 'this insurer') };
-      if (why[c.from_why]) fromDd.appendChild(el('small', 'block muted', why[c.from_why].charAt(0).toUpperCase() + why[c.from_why].slice(1) + '.'));
-      add(dl, el('dt', null, 'From'), fromDd, el('dt', null, 'To'), el('dd', null, c.to));
-      var cc = el('input'); cc.type = 'text'; cc.value = (c.cc || []).join(', '); cc.placeholder = 'CC, separated by commas'; cc.setAttribute('aria-label', 'CC');
-      // The box holds only the greeting and the message. The sign-off and the footer are added when it is sent,
-      // and shown underneath so the agent sees exactly what the member will get.
-      var squeeze = function (t) { return String(t || '').replace(/\r\n?/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').replace(/^\s+/, ''); };
-      var SIGNED = /(regards|sincerely|thank you|thanks)[ ,.!]*(\n[^\n]{0,60}){0,2}$/i;
-      var start = squeeze(draft).replace(/\s+$/, '') || 'Dear Valued Customer,\n\n';
-      var body = el('textarea', 'compose-body'); body.rows = 9; body.value = start; body.setAttribute('aria-label', 'Reply text'); body.placeholder = 'Write your reply here';
-      var tail = el('div', 'compose-tail'), tailSign = el('div', 'compose-sign'), tailFoot = el('div', 'compose-foot');
-      add(tail, el('div', 'compose-tail-head', 'Added automatically below your reply'), tailSign, tailFoot);
-      var showTail = function () {
-        var signed = SIGNED.test(squeeze(body.value).replace(/\s+$/, ''));
-        tailSign.textContent = signed ? '' : (c.sign_off || ''); show(tailSign, !signed && !!c.sign_off);
-        tailFoot.textContent = c.footer || ''; show(tailFoot, !!c.footer);
-        show(tail, (!signed && !!c.sign_off) || !!c.footer);
-      };
-      body.addEventListener('input', showTail);
-      body.addEventListener('blur', function () { var v = squeeze(body.value); if (v !== body.value) body.value = v; });
-      var st = el('select'); st.setAttribute('aria-label', 'Status after sending');
-      st.appendChild(new Option('Leave the status as it is', ''));
-      (c.statuses || []).forEach(function (s) { if (Number(s.code) !== Number(c.status)) st.appendChild(new Option('Then set status: ' + s.label, s.code)); });
-      var files = el('input'); files.type = 'file'; files.multiple = true; files.setAttribute('aria-label', 'Attach files');
-      var note = el('p', 'muted small', 'Up to 5 files, 10 MB in total. The member sees this exactly as written, from ' + c.from + '.');
-      var err = el('p', 'error'); err.setAttribute('role', 'alert');
-      var send = btn('Review and send', 'btn primary', function () {
-        err.textContent = '';
-        var text = squeeze(body.value).trim();
-        if (text.length < 2 || /^dear [^\n]{0,40},?$/i.test(text)) { err.textContent = 'Write the reply first.'; return; }
-        if (send.getAttribute('data-sure') !== '1') {
-          send.setAttribute('data-sure', '1');
-          send.textContent = 'Send now to ' + c.to + (cc.value.trim() ? ' (+CC)' : '') + (files.files.length ? ' with ' + files.files.length + ' file(s)' : '');
-          return;
-        }
-        send.disabled = true; send.textContent = 'Sending\u2026';
-        var init = { method: 'POST', credentials: 'same-origin', headers: { 'x-requested-with': 'cms' } };
-        if (files.files.length) {
-          var form = new FormData(); form.append('body', text); form.append('cc', cc.value); if (st.value) form.append('status', st.value);
-          for (var i = 0; i < files.files.length; i++) form.append('files', files.files[i]);
-          init.body = form;
-        } else { init.headers['content-type'] = 'application/json'; init.body = JSON.stringify({ body: text, cc: cc.value, status: st.value || null }); }
-        fetch('/api/tickets/' + t.ticket_id + '/reply', init).then(function (res) { return res.json().catch(function () { return {}; }); }).then(function (r) {
-          if (r && r.ok) {
-            clear(box); add(box, el('h2', null, 'Reply sent'));
-            box.appendChild(el('p', null, 'Sent to ' + r.sent.to + ' from ' + r.sent.from + (r.sent.files ? ', with ' + r.sent.files + ' file(s)' : '') + '.'));
-            if (r.status) box.appendChild(el('p', r.status.ok ? 'muted' : 'error', r.status.ok ? 'Status changed in Freshdesk.' : 'The reply was sent, but the status was NOT changed: ' + (r.status.error || 'Freshdesk refused.')));
-            if (r.status && !r.status.ok && r.status.missing && r.status.missing.length && String(st.value) === String(c.closed_status)) closeBlocked(r.status, t.ticket_id, box, c.closed_status);
-            box.appendChild(el('p', 'muted small', 'It appears in the case history within a few minutes.'));
-            listCache = {};
-          } else { err.textContent = (r && r.error) || 'The reply was NOT sent. Try again, or send it from Freshdesk.'; send.disabled = false; send.removeAttribute('data-sure'); send.textContent = 'Review and send'; }
-        }).catch(function () { err.textContent = 'The reply may not have been sent: the connection dropped. Check the ticket in Freshdesk before sending again.'; send.disabled = false; send.removeAttribute('data-sure'); send.textContent = 'Review and send'; });
-      });
-      [body, cc, st, files].forEach(function (n) { n.addEventListener('input', function () { if (send.getAttribute('data-sure') === '1') { send.removeAttribute('data-sure'); send.textContent = 'Review and send'; } }); });
-      add(box, dl, cc, body, tail, st, files, note, add(el('div', 'row'), send, btn('Cancel', 'btn tiny', renderReply)), err);
-      showTail();
-      body.focus(); try { body.setSelectionRange(body.value.length, body.value.length); } catch (e) { /* optional */ }
-    }).catch(function (e) { if (e.message !== 'signed out') { clear(box); box.appendChild(el('p', 'muted', 'Could not reach Freshdesk just now.')); box.appendChild(btn('Back', 'btn tiny', renderReply)); } });
-  }
-
-  function renderReply() {
-    var box = $('reply-card'), r = (guidance().suggested_replies || [])[0];
-    // Notices from the provider portal are never answered by email, so no reply is offered on them.
-    var portal = !!(liveTicket() && /^P\.Portal/.test(liveTicket().type || ''));
-    var canSend = !!(state.me && state.me.sending && state.data && liveTicket() && c0().status !== 'closed' && !portal);
-    show(box, !!(r && r.body) || canSend);
-    if (!(r && r.body)) {
-      if (canSend) { clear(box); add(box, el('h2', null, 'Reply'), add(el('div', 'row'), btn('Write a reply from here', 'btn primary tiny', function () { openComposer(''); }))); }
-      return;
-    }
+  function renderReply(open) {
+    var box = $('reply-card'), r = (guidance().suggested_replies || [])[0], id = state.caseId, t = draftTicket(), typed = drafts[id], has = !!(r && r.body);
+    show(box, has || typed != null || (!!t && c0().status !== 'closed'));
     clear(box);
-    add(box, aiHead('Draft reply'));
-    if (r.subject) box.appendChild(el('strong', null, r.subject));
-    box.appendChild(el('div', 'reply', r.body));
-    add(box, add(el('div', 'row'), canSend ? btn('Edit and send from here', 'btn primary tiny', function () { openComposer(r.body); }) : null, btn('Copy reply', canSend ? 'btn tiny' : 'btn primary tiny', function () { copy(r.body, 'Reply copied. Paste it into Freshdesk and check it before sending.'); }), (function () {
-      var live = state.data.tickets.filter(function (t) { return !t.is_final && t.web_url && /^https:\/\/[a-z0-9-]+\.freshdesk\.com\//.test(t.web_url); }).pop();
-      if (!live) return canSend ? null : el('span', 'muted small', 'Sent from Freshdesk, not from here.');
-      return btn('Copy and open ticket ' + live.ticket_id, 'btn tiny', function () { copy(r.body, 'Reply copied. Paste it into the Freshdesk reply box and check it before sending.'); window.open(live.web_url, '_blank', 'noopener'); });
-    }())));
+    if (!has && typed == null && open !== true) { add(box, el('h2', null, 'Reply'), add(el('div', 'row'), btn('Write a draft', 'btn tiny', function () { renderReply(true); }))); return; }
+    add(box, has ? aiHead('Draft reply') : el('h2', null, 'Draft reply'));
+    if (has && r.subject) box.appendChild(el('strong', null, r.subject));
+    var body = el('textarea', 'compose-body'); body.rows = 9; body.setAttribute('aria-label', 'Draft reply');
+    body.value = typed != null ? typed : has ? r.body : 'Dear Valued Customer,\n\n';
+    body.addEventListener('input', function () { drafts[id] = body.value; });
+    var row = el('div', 'row'), ready = function () { if (body.value.trim().length > 25) return true; toast('Write the draft first.'); return false; };
+    if (t) row.appendChild(btn('Copy and open ticket ' + t.ticket_id, 'btn primary tiny', function () { if (!ready()) return; copy(body.value, 'Draft copied. Paste it into the reply box in Freshdesk, check it, then send.'); window.open(t.web_url, '_blank', 'noopener'); }));
+    row.appendChild(btn('Copy draft', t ? 'btn tiny' : 'btn primary tiny', function () { if (ready()) copy(body.value, 'Draft copied. Paste it into the reply box in Freshdesk, check it, then send.'); }));
+    if (has) row.appendChild(btn('Undo my changes', 'btn tiny', function () { delete drafts[id]; renderReply(); }));
+    add(box, body, row, el('p', 'muted small', 'The CMS does not send emails. Check the draft, then send it from Freshdesk.'));
+    if (open === true) { body.focus(); try { body.setSelectionRange(body.value.length, body.value.length); } catch (e) { /* optional */ } }
   }
 
   function kind(e) { return e.type === 'note' ? 'notes' : 'email'; }
@@ -1249,6 +1255,7 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
       renderNote();
       loadKnowledge();
       loadRelated(id);
+      loadCaseSla(id);
       // No brief yet (for example a closed case): ask for one, then wait for it.
       if (!d.chronology) api('/cases/' + id + '/brief', { method: 'POST' }).catch(function () {});
       state.briefTries = 0;
@@ -1307,7 +1314,7 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
 
   // ---------- routing and refresh ----------
   function route() {
-    var m = location.hash.match(/^#\/case\/([0-9a-f-]{36})$/i), pg = location.hash.match(/^#\/(due|sent|help)$/);
+    var m = location.hash.match(/^#\/case\/([0-9a-f-]{36})$/i), pg = location.hash.match(/^#\/(due|sla|sent|help)$/);
     state.caseId = m ? m[1] : null;
     state.page = pg && !m ? pg[1] : null;
     clearTimeout(briefTimer);
@@ -1319,7 +1326,7 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
     else { loadSummary(); loadList(); }
   }
   window.addEventListener('hashchange', route);
-  function stopTimers() { clearInterval(listTimer); clearTimeout(briefTimer); listTimer = null; }
+  function stopTimers() { clearInterval(listTimer); clearInterval(slaTimer); clearTimeout(briefTimer); listTimer = null; }
   function startPolling() {
     clearInterval(listTimer);
     // One light refresh a minute, only while the list is on screen and the tab is visible.
@@ -1328,9 +1335,11 @@ try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harml
       loadSummary().catch(function () {}); loadList().catch(function () {});
     }, 60000);
   }
+  var slaTimer = null;
+  function slaBadge() { clearInterval(slaTimer); var go = function () { if (!document.hidden && !$('app').hidden) loadSla().catch(function () {}); }; setTimeout(go, 2500); slaTimer = setInterval(go, 600000); }
   function hint(on) { try { if (on) sessionStorage.setItem('cms_in', '1'); else sessionStorage.removeItem('cms_in'); } catch (e) { /* storage can be blocked */ } }
   function hinted() { try { return sessionStorage.getItem('cms_in') === '1'; } catch (e) { return false; } }
-  function enter() { show($('login'), false); show($('app'), true); recall(); renderTabs(); route(); startPolling(); }
+  function enter() { show($('login'), false); show($('app'), true); recall(); renderTabs(); route(); startPolling(); slaBadge(); }
   function start() {
     // Signed in earlier in this tab: start loading the cases at once instead of waiting for the account check.
     var early = hinted();

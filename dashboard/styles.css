@@ -675,3 +675,20 @@ a.file.twin { border-style: dashed; } a.file.twin .file-note { color: #8a5a00; f
 .check.dir { background: #eef2fb; }
 .line.status-line .line-text { color: var(--ink-2); font-style: italic; }
 .pay-line { font-size: 13px; background: var(--green-soft); color: var(--green); border-radius: 8px; padding: 6px 10px; margin: 0 0 8px; }
+
+/* SLA page and case card */
+.kpi[class*=sla-] { display: flex; flex-direction: column; justify-content: flex-start; } .kpi.still { cursor: default; } .kpi.still:hover { transform: none; }
+.kpi.sla-breached { border-top-color: var(--red); } .kpi.sla-breached .n { color: var(--red); } .kpi.sla-soon { border-top-color: var(--amber); }
+.kpi.sla-ok, .kpi.sla-met { border-top-color: var(--green); }
+.sla-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; margin: 22px 0 10px; }
+.sla-head h2 { margin: 0; font-size: 16px; } .sla-head select { width: auto; }
+.sla-rules { margin-bottom: 14px; } .sla-rules td { font-variant-numeric: tabular-nums; } .sla-rules td:first-child { max-width: 420px; white-space: normal; }
+.sla-bad { color: var(--red); font-weight: 700; }
+.sla-line { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; padding: 8px 0; border-top: 1px solid var(--line); }
+.sla-line:first-of-type { border-top: 0; } .sla-line .pill { flex: none; margin: 0; }
+.sla-open td .pill, .sla-open td:nth-child(4) { white-space: nowrap; }
+@media (max-width: 680px) {
+  .sla-rules td:nth-child(3), .sla-rules th:nth-child(3), .sla-open td:nth-child(3), .sla-open th:nth-child(3) { display: table-cell; }
+  .sla-open td:nth-child(2), .sla-open th:nth-child(2), .sla-open td:nth-child(4), .sla-open th:nth-child(4), .sla-rules td:nth-child(4), .sla-rules th:nth-child(4) { display: none; }
+  .sla-open td:first-child { min-width: 100px; }
+}

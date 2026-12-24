@@ -251,7 +251,7 @@ test('api flow', async (t) => {
 
   await t.test('a reply goes from the ticket own mailbox, then the status is set, and both are logged', async () => {
     const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
-    writeCheck = { allowed: true, test: false, statuses: [{ code: 5, label: 'Closed' }, { code: 23, label: 'JD1-Pending Doc' }], closed_status: 5, status_code: 2, reply_agent_email: 'shared@example.com', footers: { 'insurer@example.com': 'Standard notice.' } };
+    writeCheck = { allowed: true, reply_enabled: true, test: false, statuses: [{ code: 5, label: 'Closed' }, { code: 23, label: 'JD1-Pending Doc' }], closed_status: 5, status_code: 2, reply_agent_email: 'shared@example.com', footers: { 'insurer@example.com': 'Standard notice.' } };
     const compose = await (await worker.fetch(req('/api/tickets/555/compose', { headers: { cookie } }), on)).json();
     assert.equal(compose.from, 'insurer@example.com');
     assert.equal(compose.to, 'member@example.com');
@@ -282,7 +282,7 @@ test('api flow', async (t) => {
   await t.test('the reply address follows the team: last reply, then the ticket mailbox, then the insurer rule', async () => {
     const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
     const rule = { allowed: ['Insurer@example.com', 'noc@example.com'], default: 'insurer@example.com', by_type: { NOC: 'noc@example.com' }, footer: 'Insurer notice.' };
-    writeCheck = { allowed: true, test: false, statuses: [], closed_status: 5, status_code: 2, mailbox_rule: rule, footers: { 'shared@example.com': 'Shared notice.' } };
+    writeCheck = { allowed: true, reply_enabled: true, test: false, statuses: [], closed_status: 5, status_code: 2, mailbox_rule: rule, footers: { 'shared@example.com': 'Shared notice.' } };
     const base = { subject: 'S', status: 2, cc_emails: [], requester: { email: 'member@example.com' } };
     fdTickets = {
       601: { ...base, id: 601, type: 'NOC', email_config_id: null },             // made by hand, never answered: the usual NOC address
@@ -312,6 +312,33 @@ test('api flow', async (t) => {
     // Without a rule for the insurer the ticket's own mailbox is used, and a hand-made ticket has none.
     assert.equal(pickMailbox({ rule: null, boxes: new Map(), ticketBox: null, earlier: 'insurer@example.com', type: 'LOG' }), null);
     fdTickets = {}; fdConvs = {};
+  });
+
+  await t.test('no email leaves the CMS while replies are drafts only', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' }, keep = writeCheck;
+    for (const flag of [undefined, false, null, 'true']) {
+      writeCheck = { allowed: true, test: true, statuses: [], closed_status: 5, reply_enabled: flag };
+      calls = [];
+      const res = await worker.fetch(post('/api/tickets/555/reply', { body: 'Hello there, this is a reply.' }, { cookie }), on);
+      assert.equal(res.status, 403);
+      assert.match((await res.json()).error, /not sent from the CMS/);
+      assert.ok(!calls.some((c) => c.url.includes('freshdesk.com')));
+    }
+    writeCheck = keep;
+  });
+
+  await t.test('the SLA page and case card need a session and pass only checked values', async () => {
+    const id = '3dd8479b-50e9-427e-885a-526590d34262';
+    assert.equal((await worker.fetch(req('/api/sla'), env)).status, 401);
+    calls = [];
+    await worker.fetch(req('/api/sla?insurer=aya_sompo&days=7', { headers: { cookie } }), env);
+    await worker.fetch(req('/api/sla?insurer=x%27;drop&days=9999', { headers: { cookie } }), env);
+    const sent = calls.filter((c) => c.url.endsWith('/rpc/cms_api_sla')).map((c) => JSON.parse(c.body));
+    assert.deepEqual(sent, [{ p_insurer: 'aya_sompo', p_days: 7 }, { p_insurer: null, p_days: 30 }]);
+    assert.equal((await worker.fetch(req('/api/cases/nope/sla', { headers: { cookie } }), env)).status, 400);
+    calls = [];
+    await worker.fetch(req(`/api/cases/${id}/sla`, { headers: { cookie } }), env);
+    assert.equal(JSON.parse(calls.find((c) => c.url.endsWith('/rpc/cms_api_sla_case')).body).p_case, id);
   });
 
   await t.test('member history and joined cases', async () => {
@@ -352,7 +379,7 @@ test('api flow', async (t) => {
 
   await t.test('no email reply is offered or sent on a provider-portal notice', async () => {
     const on = { ...env, FRESHDESK_API_KEY: 'fd-key' };
-    writeCheck = { allowed: true, test: false, statuses: [], closed_status: 5, no_reply_reason: 'Portal notice.' };
+    writeCheck = { allowed: true, reply_enabled: true, test: false, statuses: [], closed_status: 5, no_reply_reason: 'Portal notice.' };
     calls = [];
     const c = await (await worker.fetch(req('/api/tickets/555/compose', { headers: { cookie } }), on)).json();
     assert.equal(c.ok, false); assert.equal(c.no_reply, true); assert.equal(c.error, 'Portal notice.');
@@ -415,7 +442,7 @@ test('api flow', async (t) => {
     const adminCookie = adminIn.headers.get('set-cookie').split(';')[0];
     why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie: adminCookie } }), on);
     assert.equal(why.status, 200); const w = await why.json();
-    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 39); assert.ok(!JSON.stringify(w).includes('files.example'));
+    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 40); assert.ok(!JSON.stringify(w).includes('files.example'));
     // a stored answer is used as it is, without asking the file host at all: whole even though the slice says cut off...
     fileVerdict = 'ok'; r = await open(); assert.equal(r.status, 302); assert.equal(ranged(), 0);
     // ...and cut off even when the file host would hand back the whole file
