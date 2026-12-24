@@ -1,6 +1,6 @@
 // Ulink Myanmar CMS dashboard. Plain JavaScript, no build step.
 // Version of the dashboard files, raised with every update: document.body.dataset.build shows what is live.
-try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harmless */ }
+try { document.body.dataset.build = '41'; } catch (e) { /* body not ready: harmless */ }
 // Every value from the server is written with textContent, never as HTML.
 (function () {
   'use strict';
@@ -277,12 +277,142 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
   function share(met, late) { return met + late ? Math.round(100 * met / (met + late)) + '%' : '\u2013'; }
   function loadSla(days) {
     var q = [state.insurer ? 'insurer=' + encodeURIComponent(state.insurer) : '', 'days=' + (days || state.slaDays || 30)].filter(Boolean).join('&'), who = state.insurer;
-    return api('/sla?' + q).then(function (d) { if (state.insurer === who) { state.sla = d; state.slaLate = d.counts.breached; renderMenu(); } return d; });
+    return api('/sla?' + q).then(function (d) { if (state.insurer === who) { state.sla = d; } return d; });
   }
+  // Three views on one page: the alerts to work on, the patterns behind them, and the results against each target.
   function pageSla(box) {
-    if (!state.sla) skeleton(box); else drawSla(box, state.sla);
-    loadSla().then(function (d) { if (state.page === 'sla') drawSla(box, d); })
-      .catch(function (e) { if (e.message !== 'signed out' && !state.sla) { clear(box); box.appendChild(el('div', 'panel empty', 'Could not load the SLA page. Try again in a moment.')); } });
+    var tab = state.slaTab || 'alerts', keep = { alerts: 'slaAlerts', patterns: 'slaPat', results: 'sla' }[tab];
+    var load = { alerts: loadAlerts, patterns: loadPatterns, results: loadSla }[tab], draw = { alerts: drawAlerts, patterns: drawPatterns, results: drawSla }[tab];
+    clear(box); $('page-sub').textContent = '';
+    var tabs = el('div', 'tabs small-tabs sla-tabs'), host = el('div');
+    [['alerts', 'Alerts'], ['patterns', 'Alert patterns'], ['results', 'Results by SLA']].forEach(function (x) {
+      var b = btn(x[1], ' ', function () { state.slaTab = x[0]; pageSla(box); }); if (x[0] === tab) b.setAttribute('aria-current', 'true'); tabs.appendChild(b);
+    });
+    add(box, tabs, host);
+    if (state[keep]) draw(host, state[keep]); else skeleton(host);
+    load().then(function (d) { if (state.page === 'sla' && (state.slaTab || 'alerts') === tab && !host.querySelector('.ack-form')) draw(host, d); })
+      .catch(function (e) { if (e.message !== 'signed out' && !state[keep]) { clear(host); host.appendChild(el('div', 'panel empty', 'Could not load this page. Try again in a moment.')); } });
+  }
+  function insurerQuery(more) { var q = [state.insurer ? 'insurer=' + encodeURIComponent(state.insurer) : '', more || ''].filter(Boolean).join('&'); return q ? '?' + q : ''; }
+  function seenAlert(n) { try { if (n != null) localStorage.setItem('cms_sla_seen', String(Math.max(n, seenAlert()))); return Number(localStorage.getItem('cms_sla_seen')) || 0; } catch (e) { return 0; } }
+  function loadAlerts() {
+    var who = state.insurer;
+    return api('/sla/alerts' + insurerQuery(), { quiet: true }).then(function (d) {
+      if (state.insurer !== who) return d;
+      state.slaAlerts = d; state.slaLate = d.counts['new']; state.slaCases = {};
+      d.alerts.forEach(function (x) { if (x.case_id && state.slaCases[x.case_id] !== 'overdue') state.slaCases[x.case_id] = x.level; });
+      if (state.page === 'sla' && (state.slaTab || 'alerts') === 'alerts') seenAlert(d.newest || 0);
+      renderMenu(); alertNotice(); return d;
+    });
+  }
+  // A strip at the top of every page when alerts have come in that this person has not looked at yet.
+  function alertNotice() {
+    var bar = clear($('sla-notice')), d = state.slaAlerts, last = seenAlert();
+    var fresh = d ? d.alerts.filter(function (x) { return x.id > last && !x.ack_at; }) : [], late = fresh.filter(function (x) { return x.level === 'overdue'; }).length;
+    show(bar, fresh.length > 0); if (!fresh.length) return;
+    add(bar, el('span', null, fresh.length + (fresh.length === 1 ? ' new SLA alert: ' : ' new SLA alerts: ') + [late ? late + ' overdue' : '', fresh.length - late ? (fresh.length - late) + ' due soon' : ''].filter(Boolean).join(', ')),
+      btn('See alerts', 'btn tiny', function () { state.slaTab = 'alerts'; if (state.page === 'sla') pageSla($('page-body')); else location.hash = '#/sla'; }),
+      btn('Dismiss', 'btn tiny ghost', function () { seenAlert(d.newest || 0); alertNotice(); }));
+  }
+  var CLOCKS = [['', 'All SLAs'], ['ack', 'First reply'], ['processing', 'Claim processing'], ['settlement', 'Claim settlement'], ['complaint', 'Complaint'], ['log', 'LOG']];
+  function clockPicker(redraw) {
+    var s = el('select'); s.setAttribute('aria-label', 'Which SLA'); CLOCKS.forEach(function (o) { s.appendChild(new Option(o[1], o[0])); });
+    s.value = state.slaClock || ''; s.addEventListener('change', function () { state.slaClock = s.value; redraw(); }); return s;
+  }
+  function drawAlerts(box, d) {
+    var redraw = function () { drawAlerts(box, d); }, c = d.counts, pick = state.alertPick || 'new';
+    clear(box);
+    $('page-sub').textContent = 'An alert comes up when a time limit is close (one day before, or 3 to 8 hours for short limits) and again when it passes. It clears by itself when the work is done in Freshdesk. Checked ' + ago(d.at) + '.';
+    var tests = { 'new': function (x) { return !x.ack_at; }, overdue: function (x) { return x.level === 'overdue'; }, soon: function (x) { return x.level === 'soon'; }, handled: function (x) { return !!x.ack_at; } };
+    var names = { 'new': 'Nobody on it yet', overdue: 'Overdue', soon: 'Due soon', handled: 'Being handled' }, tiles = el('div', 'kpis');
+    ['new', 'overdue', 'soon', 'handled'].forEach(function (k) {
+      tiles.appendChild(add(btn('', 'kpi sla-' + (k === 'overdue' ? 'breached' : k) + (pick === k ? ' active' : ''), function () { state.alertPick = k; redraw(); }), el('span', 'n', c[k]), el('span', 'l', names[k])));
+    });
+    tiles.appendChild(add(el('div', 'kpi still sla-ok'), el('span', 'n', c.cleared), el('span', 'l', 'Cleared, last 7 days'))); box.appendChild(tiles);
+    var rows = d.alerts.filter(function (x) { return tests[pick](x) && (!state.slaClock || x.clock === state.slaClock); });
+    box.appendChild(add(el('div', 'sla-head'), el('h2', null, names[pick] + ' (' + rows.length + ')'), clockPicker(redraw)));
+    if (!rows.length) { box.appendChild(el('div', 'panel empty', 'No alerts here right now.')); return; }
+    box.appendChild(table(['Member', 'Claim or ticket', 'SLA', 'Due by', 'Time', 'Who is on it'], rows.map(function (x) {
+      var tr = el('tr'), who = el('td'), no = el('td'), rule = el('td'), t = el('td'), on = el('td', 'ack-cell'), go = function () { if (x.case_id) location.hash = '#/case/' + x.case_id; };
+      tr.tabIndex = 0; tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter' && ev.target === tr) go(); });
+      add(who, el('strong', x.member_name ? '' : 'unnamed', x.member_name || 'Name not recorded'), el('small', 'block muted', x.insurer));
+      add(no, el('span', null, x.claim_id || 'Ticket ' + x.ticket_id), el('small', 'block muted', (x.claim_id ? 'Ticket ' + x.ticket_id + ', ' : '') + (x.status || '')));
+      add(rule, el('span', null, x.rule)); rule.title = x.text;
+      var st = { due_at: x.due_at, state: x.level === 'overdue' ? 'breached' : 'soon' }; t.appendChild(el('span', 'pill ' + SLA_STATE[st.state][1], slaWhen(st)));
+      on.addEventListener('click', function (ev) { ev.stopPropagation(); });
+      var send = function (body, b) {
+        b.disabled = true;
+        api('/sla/alerts/' + x.id + '/handled', { method: 'POST', body: body }).then(function (r) {
+          b.disabled = false; if (!r || r.ok === false) { toast((r && r.error) || 'Not saved.'); if (!r) return; }
+          return loadAlerts().then(function (n) { if (state.page === 'sla' && box.parentNode) drawAlerts(box, n); });
+        }).catch(function (e) { b.disabled = false; if (e.message !== 'signed out') toast('Not saved. Check the connection and try again.'); });
+      };
+      if (x.ack_at) add(on, el('span', null, x.ack_by), el('small', 'block muted', ago(x.ack_at) + (x.ack_note ? ': ' + x.ack_note : '')), btn('Undo', 'btn tiny', function () { send({ undo: true }, this); }));
+      else on.appendChild(btn('I\u2019m on it', 'btn tiny', function () {
+        var f = el('form', 'ack-form'), i = el('input'), b = el('button', 'btn tiny primary', 'Save'); i.type = 'text'; i.maxLength = 300; i.placeholder = 'Note (optional)'; i.setAttribute('aria-label', 'Note for this alert'); b.type = 'submit';
+        add(clear(on), add(f, i, b)); i.focus(); f.addEventListener('submit', function (ev) { ev.preventDefault(); send({ note: i.value }, b); });
+      }));
+      return add(tr, who, no, rule, el('td', null, slaDue(x)), t, on);
+    }))).classList.add('sla-open');
+  }
+  function loadPatterns(days) {
+    var who = state.insurer;
+    return api('/sla/patterns' + insurerQuery('days=' + (days || state.slaDays || 30))).then(function (d) { if (state.insurer === who) state.slaPat = d; return d; });
+  }
+  var WEEKDAY = ['', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'], BAND = ['', 'Before noon', 'Noon to 5 pm', 'After 5 pm'];
+  function pct(n, of) { return of ? Math.round(100 * n / of) : 0; }
+  // A bar with its number beside it, so the table can be read without the bar.
+  function meter(n, of, max) {
+    var td = el('td', 'meter'), track = el('span', 'track'), fill = el('span', 'fill'), v = of ? 100 * n / of : 0;
+    fill.style.width = (max ? Math.min(100, 100 * v / max) : 0) + '%'; track.setAttribute('aria-hidden', 'true'); td.title = n + ' of ' + of;
+    return add(td, el('strong', null, of ? Math.round(v) + '%' : '\u2013'), add(track, fill), el('small', 'muted', n + ' of ' + of));
+  }
+  function meterTable(title, rows) {
+    var max = Math.max.apply(null, rows.map(function (x) { return x[2] ? 100 * x[1] / x[2] : 0; }).concat([1]));
+    var t = table([title, 'Went overdue'], rows.map(function (x) { return add(el('tr', 'plain'), el('td', null, x[0]), meter(x[1], x[2], max)); })); t.classList.add('sla-rules'); return t;
+  }
+  // The few sentences worth reading first. Each is only said when there are enough cases behind it.
+  function standsOut(p) {
+    var out = [], big = p.rules.filter(function (x) { return x.overdue; }).sort(function (a, b) { return b.overdue - a.overdue; })[0];
+    if (big) out.push(big.name + ' causes the most overdue alerts: ' + big.overdue + ' of ' + p.overdue + '.');
+    var worst = p.rules.filter(function (x) { return x.due >= 20 && x.overdue; }).sort(function (a, b) { return b.overdue / b.due - a.overdue / a.due; })[0];
+    if (worst && worst !== big) out.push(worst.name + ' goes overdue most often: ' + pct(worst.overdue, worst.due) + '% of the time (' + worst.overdue + ' of ' + worst.due + ').');
+    var late = (p.stages || []).filter(function (x) { return x.over && x.n >= 5; })[0], fine = (p.stages || []).filter(function (x) { return !x.over && x.n >= 5; })[0];
+    if (late && late.to_assessed != null) out.push('In late claims most of the time goes ' + (late.to_assessed >= late.to_approved ? 'before the JD2 assessment is done' : 'between the JD2 assessment and approval') + ': usually ' + late.to_assessed + ' days to assess, then ' + late.to_approved + ' to approve' + (fine ? '. Claims on time take ' + fine.to_assessed + ' and ' + fine.to_approved + '.' : '.'));
+    var h = (p.hours || []).filter(function (x) { return x.due >= 30; }), eve = h.filter(function (x) { return x.band === 3; })[0], day = h.filter(function (x) { return x.band !== 3; }).reduce(function (a, x) { return { due: a.due + x.due, overdue: a.overdue + x.overdue }; }, { due: 0, overdue: 0 });
+    if (eve && day.due && pct(eve.overdue, eve.due) >= 1.5 * pct(day.overdue, day.due) && eve.overdue >= 10) out.push('First replies, complaints and LOG requests that arrive after 5 pm go overdue ' + pct(eve.overdue, eve.due) + '% of the time, against ' + pct(day.overdue, day.due) + '% earlier in the day.');
+    var long = p.overdue ? p.bands.more : 0; if (p.overdue >= 10) out.push(pct(p.bands.d1, p.overdue) + '% of overdue items ran less than a day over the limit; ' + pct(long, p.overdue) + '% ran a week or more over.');
+    return out;
+  }
+  function drawPatterns(box, d) {
+    clear(box);
+    $('page-sub').textContent = 'Every time limit that came due in the last ' + d.days + ' days, worked out from Freshdesk, so it also covers the time before alerts existed. Claims waiting for documents are not counted.';
+    var days = el('div', 'tabs small-tabs');
+    [7, 30, 90].forEach(function (n) { var b = btn('Last ' + n + ' days', ' ', function () { state.slaDays = n; loadPatterns(n).then(function (x) { if (state.page === 'sla' && state.slaTab === 'patterns') drawPatterns(box, x); }).catch(function () { toast('Could not load that period.'); }); }); if (d.days === n) b.setAttribute('aria-current', 'true'); days.appendChild(b); });
+    box.appendChild(add(el('div', 'sla-head'), el('span', 'muted small', 'Choose one insurer at the top of the page to see it alone.'), days));
+    if (!d.insurers.length) { box.appendChild(el('div', 'panel empty', 'No time limit came due in this period.')); return; }
+    d.insurers.forEach(function (p) {
+      box.appendChild(add(el('div', 'sla-head'), el('h2', null, p.insurer)));
+      var tiles = el('div', 'kpis');
+      [['ok', p.due, 'Time limits that came due'], ['soon', p.warned, 'Reached the due-soon alert'], ['breached', p.overdue, 'Went overdue'], ['breached', pct(p.overdue, p.due) + '%', 'Share that went overdue'], ['breached', p.open, 'Overdue and still not done']].forEach(function (t) { tiles.appendChild(add(el('div', 'kpi still sla-' + t[0]), el('span', 'n', t[1]), el('span', 'l', t[2]))); });
+      box.appendChild(tiles);
+      var say = standsOut(p); if (say.length) { var ul = el('ul', 'help-list'); say.forEach(function (x) { ul.appendChild(el('li', null, x)); }); box.appendChild(add(el('div', 'panel sla-say'), el('h3', null, 'What stands out'), ul)); }
+      var max = Math.max.apply(null, p.rules.map(function (x) { return 100 * x.overdue / x.due; }).concat([1]));
+      var t = table(['SLA', 'Went overdue', 'Due-soon alerts', 'Still not done', 'Usual delay'], p.rules.map(function (x) {
+        return add(el('tr', 'plain'), add(el('td'), el('strong', null, x.name)), meter(x.overdue, x.due, max), el('td', null, x.warned), el('td', x.open ? 'sla-bad' : null, x.open), el('td', null, x.late_days == null ? '\u2013' : x.late_days + ' days'));
+      })); t.classList.add('sla-rules', 'sla-pat'); box.appendChild(t);
+      var g = el('div', 'pat-grid'), b = p.bands || {};
+      g.appendChild(meterTable('Day it arrived', (p.weekdays || []).map(function (x) { return [WEEKDAY[x.day], x.overdue, x.due]; })));
+      if ((p.hours || []).length) g.appendChild(meterTable('Time it arrived (replies, complaints, LOG)', p.hours.map(function (x) { return [BAND[x.band], x.overdue, x.due]; })));
+      g.appendChild(meterTable('Week the limit came due', (p.weeks || []).map(function (x) { return ['From ' + fmt(x.week + 'T06:00:00Z').split(',')[0], x.overdue, x.due]; })));
+      if (p.overdue) { var bt = meterTable('How late', [['Less than 1 day', b.d1, p.overdue], ['1 to 3 days', b.d3, p.overdue], ['3 to 7 days', b.d7, p.overdue], ['7 days or more', b.more, p.overdue]]); bt.querySelectorAll('th')[1].textContent = 'Share of overdue'; g.appendChild(bt); }
+      if ((p.stuck || []).length) { var st = table(['Where the overdue ones are now', 'Tickets'], p.stuck.map(function (x) { return add(el('tr', 'plain'), el('td', null, x.status), el('td', null, x.n)); })); st.classList.add('sla-rules'); g.appendChild(st); }
+      if ((p.repeat || []).length) { var rt = table(['Cases overdue more than once', 'Times'], p.repeat.map(function (x) {
+        var tr = el('tr'), go = function () { location.hash = '#/case/' + x.case_id; }; tr.tabIndex = 0; tr.addEventListener('click', go); tr.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') go(); });
+        return add(tr, add(el('td'), el('span', null, x.member_name || 'Name not recorded'), el('small', 'block muted', (x.claim_id || x.case_ref || '') + ' \u00B7 ' + x.rules)), el('td', null, x.n));
+      })); rt.classList.add('sla-rules'); g.appendChild(rt); }
+      box.appendChild(g);
+    });
   }
   function drawSla(box, d) {
     clear(box);
@@ -295,9 +425,7 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
     });
     box.appendChild(tiles);
 
-    var head = el('div', 'sla-head'), clocks = el('select'); clocks.setAttribute('aria-label', 'Which SLA');
-    [['', 'All SLAs'], ['ack', 'First reply'], ['processing', 'Claim processing'], ['settlement', 'Claim settlement'], ['complaint', 'Complaint'], ['log', 'LOG']].forEach(function (o) { clocks.appendChild(new Option(o[1], o[0])); });
-    clocks.value = state.slaClock || ''; clocks.addEventListener('change', function () { state.slaClock = clocks.value; drawSla(box, d); });
+    var head = el('div', 'sla-head'), clocks = clockPicker(function () { drawSla(box, d); });
     var rows = d.open.filter(function (x) { return (pick === 'all' || x.state === pick) && (!state.slaClock || x.clock === state.slaClock); });
     add(head, el('h2', null, (pick === 'breached' ? 'Overdue' : pick === 'soon' ? 'Due soon' : 'Due soon and overdue') + ' (' + rows.length + ')'), clocks); box.appendChild(head);
     if (!rows.length) box.appendChild(el('div', 'panel empty', 'Nothing here right now.'));
@@ -314,7 +442,7 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
     }))).classList.add('sla-open');
 
     var bar = el('div', 'sla-head'), days = el('div', 'tabs small-tabs');
-    [7, 30, 90].forEach(function (n) { var b = btn('Last ' + n + ' days', ' ', function () { state.slaDays = n; loadSla(n).then(function (x) { if (state.page === 'sla') drawSla(box, x); }).catch(function () { toast('Could not load that period.'); }); }); if (d.days === n) b.setAttribute('aria-current', 'true'); days.appendChild(b); });
+    [7, 30, 90].forEach(function (n) { var b = btn('Last ' + n + ' days', ' ', function () { state.slaDays = n; loadSla(n).then(function (x) { if (state.page === 'sla' && state.slaTab === 'results') drawSla(box, x); }).catch(function () { toast('Could not load that period.'); }); }); if (d.days === n) b.setAttribute('aria-current', 'true'); days.appendChild(b); });
     add(bar, el('h2', null, 'Results by SLA'), days); box.appendChild(bar);
     var names = d.rules.map(function (x) { return x.insurer; }).filter(function (x, i, a) { return a.indexOf(x) === i; });
     names.forEach(function (name) {
@@ -347,18 +475,25 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
       show(card, true);
     }).catch(function () { /* the case itself still works without this card */ });
   }
+  function changeText(c) {
+    var out = [], names = {}; EDIT_FIELDS.forEach(function (f) { names[f[0]] = f[1]; });
+    if (c.status) out.push('status to ' + c.status); if (c.priority) out.push('priority to ' + c.priority); if (c.type) out.push('type to ' + c.type);
+    if (c.tags_added) out.push('tag added: ' + c.tags_added.join(', ')); if (c.tags_removed) out.push('tag taken off: ' + c.tags_removed.join(', '));
+    if (c.fields) out.push('filled in: ' + c.fields.map(function (k) { return names[k] || k; }).join(', '));
+    return out.join('; ');
+  }
   function pageSent(box) {
     skeleton(box);
     api('/writes').then(function (d) {
       if (state.page !== 'sent') return;
       clear(box);
-      $('page-sub').textContent = 'Every note, status change and new ticket made from the CMS, with who did it and whether Freshdesk accepted it.';
+      $('page-sub').textContent = 'Every note and ticket update made from the CMS, with who did it and whether Freshdesk accepted it.';
       if (!d.rows.length) { box.appendChild(el('div', 'panel empty', 'Nothing has been changed from the CMS yet.')); return; }
-      var what = { reply: 'Reply sent', status: 'Status changed', note: 'Internal note added', fields: 'Closing fields filled in', create: 'Ticket created', type: 'Ticket type changed', create_test: 'Test ticket created', delete_test: 'Test ticket deleted' };
+      var what = { reply: 'Reply sent', status: 'Status changed', note: 'Internal note added', fields: 'Closing fields filled in', create: 'Ticket created', type: 'Ticket type changed', update: 'Ticket updated', create_test: 'Test ticket created', delete_test: 'Test ticket deleted' };
       box.appendChild(table(['When', 'Who', 'What', 'Ticket', 'Result'], d.rows.map(function (r) {
         var tr = el('tr');
         if (r.case_id) { tr.tabIndex = 0; tr.addEventListener('click', function () { location.hash = '#/case/' + r.case_id; }); } else tr.className = 'plain';
-        var w = el('td'); add(w, el('span', null, what[r.action] || r.action), el('small', 'block muted', r.action === 'reply' ? 'to ' + (r.to || '') + (r.files ? ', ' + r.files + ' file(s)' : '') : (r.status ? 'to ' + r.status : '')));
+        var w = el('td'); add(w, el('span', null, what[r.action] || r.action), el('small', 'block muted', r.action === 'reply' ? 'to ' + (r.to || '') + (r.files ? ', ' + r.files + ' file(s)' : '') : (r.changes ? changeText(r.changes) : r.status ? 'to ' + r.status : '')));
         var res = el('td'); res.appendChild(el('span', 'pill ' + (r.ok ? 'green' : 'red'), r.ok ? 'Done' : 'Refused')); if (!r.ok && r.error) res.appendChild(el('small', 'block muted', r.error));
         add(tr, el('td', null, fmt(r.at)), el('td', null, r.actor_name || r.actor), w, el('td', null, 'Ticket ' + r.ticket_id), res);
         return tr;
@@ -370,7 +505,8 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
     var cards = [
       ['Where to start', ['All cases: every case in one list, open and closed. Search also looks through all of them.', 'Act now: cases waiting on Ulink that are late or have an unhappy member. Work these first.', 'Ulink\u2019s turn: everything where the next step is ours. Act now is a part of it.', 'Open cases: every case with a ticket still open. Ulink\u2019s turn is a part of it.']],
       ['Replying to a member', ['The CMS only drafts replies. It never sends an email.', 'Read the draft, change it if you need to, then press Copy and open ticket. Paste it into the reply box in Freshdesk and send it from there.', 'Add an internal note saves a private note on the ticket, signed with your name. The member never sees it.']],
-      ['SLA', ['Overdue: the time limit has passed. Due soon: it runs out within a day (3 hours for an urgent LOG).', 'Working days are Monday to Friday, without Myanmar public holidays. A limit runs to the end of its last day, Myanmar time.', 'Claim processing starts when the documents are complete. It stops counting while we wait for more documents.', 'Click a line to open the case.']],
+      ['SLA alerts', ['Alerts: time limits that are close or have passed. Press I\u2019m on it so the team knows someone has it. The alert clears by itself when the work is done in Freshdesk.', 'Alert patterns: where, when and why limits are missed, for each insurer.', 'Working days are Monday to Friday, without Myanmar public holidays. A limit runs to the end of its last day, Myanmar time.', 'Claim processing starts when the documents are complete. It stops counting while we wait for more documents.', 'Click a line to open the case.']],
+      ['Updating a ticket', ['On a case, press Update ticket to change the status, priority, type, tags or claim details. It is saved straight to Freshdesk.', 'The CMS sends no email, but Freshdesk\u2019s own rules may email the member when a status changes.', 'New tickets are created in Freshdesk, not here.', 'Changes from the CMS lists who changed what.']],
       ['Following up', ['Complaints: open cases that include a complaint ticket.', 'Links to check: tickets the system thinks belong together but wants a person to confirm.', 'Overdue in Freshdesk: tickets Freshdesk itself has marked overdue.']],
       ['Closing', ['Assess after 3 reminders: the third reminder went out and the member has not answered. These are not closed: the claim is assessed in IAS with the documents available, and the ticket closes after that.', 'Ready to close: cases the assistant reads as finished.', 'Quiet 60+ days: open cases nobody has touched for two months.']],
       ['On a case', ['Story is the short version; Everything shows every email and note in full.', 'Other cases for this member lists the same person\u2019s other claims, complaints and NOC tickets, newest first.', 'Every email appears in the Story. Lines marked Original wording were not summarised.', 'Ask about this case answers only from that case\u2019s own emails and notes.']],
@@ -436,6 +572,7 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
     else if (r.needs_reply && r.attention !== 'high') td.appendChild(el('span', 'pill amber', 'Our turn'));
     if (r.can_close && r.attention !== 'high' && !/remind/i.test(r.close_reason || '')) { var cc = el('span', 'pill green', 'Can close'); cc.title = r.close_reason || ''; td.appendChild(cc); }
     if (r.overdue) td.appendChild(el('span', 'pill red', 'Overdue'));
+    var sl = (state.slaCases || {})[r.id]; if (sl) td.appendChild(el('span', 'pill ' + (sl === 'overdue' ? 'red' : 'amber'), sl === 'overdue' ? 'SLA overdue' : 'SLA due soon'));
     if (r.has_complaint) td.appendChild(el('span', 'pill red', 'Complaint'));
     if (r.conflict || r.suggestions) td.appendChild(el('span', 'pill violet', 'Link to check')); else if (r.unlinked) td.appendChild(el('span', 'pill grey', 'Not linked'));
     return td;
@@ -504,7 +641,7 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
   }
   $('prev').addEventListener('click', function () { state.offset = Math.max(0, state.offset - PAGE); loadList(); });
   $('next').addEventListener('click', function () { state.offset += PAGE; loadList(); });
-  $('insurer').addEventListener('change', function () { state.insurer = this.value; state.offset = 0; remember(); state.sla = null; if (state.page !== 'sla') loadSla().catch(function () {}); if (state.page === 'sla') { route(); loadSummary(); } else if (state.caseId) location.hash = ''; else { loadSummary(); loadList(); } });
+  $('insurer').addEventListener('change', function () { state.insurer = this.value; state.offset = 0; remember(); state.sla = state.slaAlerts = state.slaPat = null; if (state.page !== 'sla') loadAlerts().catch(function () {}); if (state.page === 'sla') { route(); loadSummary(); } else if (state.caseId) location.hash = ''; else { loadSummary(); loadList(); } });
   $('search').addEventListener('input', function () {
     var v = this.value.trim();
     clearTimeout(searchTimer);
@@ -898,7 +1035,8 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
       var why = t.link_reason === 'manual' ? 'Linked by a person'
         : t.link_reason === 'own case' ? (lc.layer || (d.tickets.length > 1 ? 'First ticket of this case' : (t.role === 'primary' ? '' : 'Not linked to a claim yet')))
         : plain((lc.layer || 'Linked automatically') + ': ' + (t.link_reason || ''));
-      add(card, top, el('div', 'small', t.subject || ''), el('div', 'muted small', 'Opened ' + fmt(t.created_at)));
+      add(card, top, el('div', 'small', t.subject || ''), el('div', 'muted small', 'Opened ' + fmt(t.created_at) + (t.type ? ' \u00B7 ' + t.type : '') + (t.priority ? ' \u00B7 ' + t.priority + ' priority' : '')));
+      if ((t.tags || []).length) { var tg = el('div', 'tag-list'); t.tags.forEach(function (x) { tg.appendChild(el('span', 'tag', x)); }); card.appendChild(tg); }
       if (why || lc.checks) {
         var det = el('details', 'why-fold'); det.appendChild(el('summary', null, t.link_reason === 'manual' ? 'Linked by a person' : (why && why.length < 40 ? why : 'Why it is in this case')));
         if (why && why.length >= 40) det.appendChild(el('div', 'why-link', why));
@@ -926,7 +1064,7 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
           }).catch(function (e) { b.disabled = false; if (e.message !== 'signed out') toast('Not deleted. Check the connection and try again.'); });
         }));
       });
-      if (state.me && state.me.typing && !/^P\.Portal/.test(t.type || '')) actions.appendChild(btn('Change type', 'btn tiny', function () { typeForm(t, card, d.case); }));
+      if (state.me && state.me.updates) actions.appendChild(btn('Update ticket', 'btn tiny primary', function () { openUpdate(t); }));
       if (d.tickets.length > 1) actions.appendChild(btn('Unlink', 'btn tiny', function () {
         if (window.confirm('Remove ticket ' + t.ticket_id + ' from this case? It will become its own case.')) act(api('/tickets/' + t.ticket_id + '/unlink', { method: 'POST' }), 'Ticket removed from this case.');
       }));
@@ -939,78 +1077,97 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
     });
   }
 
-  // ---------- change a ticket's type ----------
-  function typeForm(t, card, c) {
-    var open = card.querySelector('.type-form'); if (open) { card.removeChild(open); return; }
-    var form = el('form', 'type-form'), sel = el('select'), save = el('button', 'btn primary tiny', 'Save type'); save.type = 'submit';
-    sel.setAttribute('aria-label', 'New type for ticket ' + t.ticket_id);
-    newConfig().then(function (cfg) {
-      var ins = (cfg.insurers || []).filter(function (i) { return i.name === c.insurer; })[0] || (cfg.insurers || [])[0] || { types: [] };
-      ins.types.forEach(function (x) { if (x !== t.type) sel.appendChild(new Option(x, x)); });
-    });
-    add(form, el('span', 'small', 'Now: ' + (t.type || 'no type') + '. Change to'), sel, save);
-    form.addEventListener('submit', function (ev) {
-      ev.preventDefault(); if (!sel.value || save.disabled) return;
-      save.disabled = true;
-      api('/tickets/' + t.ticket_id + '/type', { method: 'POST', body: { type: sel.value } }).then(function (r) {
-        save.disabled = false;
-        if (!r || r.ok === false) { toast((r && r.error) || 'Freshdesk did not accept the change.'); return; }
-        toast('Ticket ' + t.ticket_id + ' is now \u201C' + sel.value + '\u201D in Freshdesk. The case updates within two minutes.');
-        if (form.parentNode) card.removeChild(form);
-      }).catch(function (e) { save.disabled = false; if (e.message !== 'signed out') toast('Not saved. Check the connection and try again.'); });
-    });
-    card.appendChild(form);
-  }
-
-  // ---------- new ticket ----------
+  // ---------- update a ticket: status, priority, type, tags and fields ----------
   var newCfg = null;
-  function newConfig() { if (!newCfg) newCfg = api('/new-ticket').catch(function () { newCfg = null; return { insurers: [] }; }); return newCfg; }
-  function newTypes(cfg) {
-    var ins = (cfg.insurers || []).filter(function (i) { return i.key === $('new-insurer').value; })[0] || { types: [] }, sel = clear($('new-type'));
-    sel.appendChild(new Option('Choose\u2026', ''));
-    ins.types.forEach(function (x) { sel.appendChild(new Option(x, x)); });
+  function newConfig() { if (!newCfg) newCfg = api('/new-ticket').catch(function () { newCfg = null; return { tests: [] }; }); return newCfg; }
+  var PRIORITY = [[1, 'Low'], [2, 'Medium'], [3, 'High'], [4, 'Urgent']];
+  var EDIT_FIELDS = [['cf_claim_number', 'Claim number', 'text'], ['cf_policy_number', 'Policy number', 'text'], ['cf_claim_submitted_date', 'Claim submitted date', 'date'], ['cf_treatment_date', 'Treatment date', 'date'],
+    ['cf_claim_amount', 'Claim amount (MMK)', 'number'], ['cf_no_of_documents', 'No. of documents', 'number'], ['cf_console_barcode', 'Console barcode', 'text'], ['cf_dental_or_vision', 'Dental or vision', 'choice'], ['cf_transfer_date', 'Payment (transfer) date', 'date']];
+  function openUpdate(t) {
+    var dlg = $('update-dialog'), body = clear($('update-body')), save = $('update-save'), err = $('update-error');
+    $('update-title').textContent = 'Update ticket ' + t.ticket_id; $('update-what').textContent = t.subject || '';
+    show(err, false); save.disabled = true; skeleton(body);
+    $('update-form').onsubmit = function (ev) { ev.preventDefault(); };
+    if (!dlg.open) dlg.showModal();
+    var token = openUpdate.token = {};
+    var fail = function (m) { err.textContent = m; show(err, true); };
+    api('/tickets/' + t.ticket_id + '/edit').then(function (d) {
+      if (openUpdate.token !== token) return;
+      clear(body);
+      if (!d || d.ok === false) { fail((d && d.error) || 'Could not read this ticket from Freshdesk.'); return; }
+      var grid = el('div', 'sheet-grid'), inputs = {};
+      var pick = function (label, list, now, nowLabel) {
+        var lab = el('label', null, label), sel = el('select');
+        if (!list.some(function (o) { return String(o[0]) === String(now); })) sel.appendChild(new Option(nowLabel || 'Not set', ''));
+        list.forEach(function (o) { sel.appendChild(new Option(o[1], o[0])); });
+        sel.value = list.some(function (o) { return String(o[0]) === String(now); }) ? String(now) : ''; sel.setAttribute('data-was', sel.value);
+        lab.appendChild(sel); grid.appendChild(lab); return sel;
+      };
+      var status = pick('Status', d.statuses.map(function (x) { return [x.code, x.label]; }), d.status, t.status);
+      var priority = pick('Priority', PRIORITY, d.priority);
+      var type = d.types.length ? pick('Type', d.types.map(function (x) { return [x, x]; }), d.type, d.type || 'No type') : null;
+
+      // Tags: the ones on the ticket can be taken off, and others added.
+      var tags = d.tags.slice(), wrap = el('div', 'wide tag-edit'), chips = el('div', 'tag-list'), line = el('div', 'inline'), inp = el('input'), opts = el('datalist');
+      inp.type = 'text'; inp.maxLength = 32; inp.id = 'update-tag'; inp.placeholder = 'Type a tag, or pick one'; inp.setAttribute('list', 'update-tags'); opts.id = 'update-tags';
+      d.known_tags.forEach(function (x) { opts.appendChild(new Option(x, x)); });
+      var same = function (a, b) { return a.toLowerCase() === b.toLowerCase(); };
+      var draw = function () {
+        clear(chips);
+        if (!tags.length) chips.appendChild(el('span', 'muted small', 'No tags'));
+        tags.forEach(function (x) {
+          var c = el('span', 'tag' + (d.tags.some(function (y) { return same(x, y); }) ? '' : ' fresh'), x), b = btn('\u00D7', 'tag-off', function () { tags = tags.filter(function (y) { return y !== x; }); draw(); });
+          b.setAttribute('aria-label', 'Take off the tag ' + x); c.appendChild(b); chips.appendChild(c);
+        });
+      };
+      var addTag = function () {
+        var v = inp.value.replace(/\s+/g, ' ').trim(); if (!v) return true;
+        if (v.length < 2 || /[,;<>"]/.test(v)) { fail('A tag is 2 to 32 characters, without commas or quotation marks.'); return false; }
+        if (!tags.some(function (y) { return same(v, y); })) tags.push(d.tags.concat(d.known_tags).filter(function (y) { return same(v, y); })[0] || v);
+        inp.value = ''; show(err, false); draw(); return true;
+      };
+      inp.addEventListener('keydown', function (ev) { if (ev.key === 'Enter') { ev.preventDefault(); addTag(); } });
+      var tl = el('label', null, 'Tags'); tl.htmlFor = 'update-tag';
+      add(line, inp, btn('Add tag', 'btn', addTag)); add(wrap, tl, chips, line, opts, el('small', 'muted', 'Freshdesk sets the reminder and Case Closed tags by itself. Taking one off can change which reminders the member gets.'));
+      grid.appendChild(wrap); draw();
+
+      EDIT_FIELDS.forEach(function (f) {
+        if (!(f[0] in d.fields)) return;
+        var lab = el('label', null, f[1]), was = d.fields[f[0]] == null ? '' : String(d.fields[f[0]]), i;
+        if (f[2] === 'choice') { i = el('select'); ['', 'None', 'Dental Claim', 'Vision Claim'].forEach(function (o) { i.appendChild(new Option(o || 'Not set', o)); }); }
+        else { i = el('input'); i.type = f[2]; if (f[2] === 'text') i.maxLength = 60; if (f[2] === 'number') { i.min = 0; i.step = f[0] === 'cf_claim_amount' ? 'any' : 1; } }
+        if (f[2] === 'date') was = was.slice(0, 10);
+        i.value = was; i.setAttribute('data-was', i.value); inputs[f[0]] = i; lab.appendChild(i); grid.appendChild(lab);
+      });
+      body.appendChild(grid); save.disabled = false; status.focus();
+
+      $('update-form').onsubmit = function (ev) {
+        ev.preventDefault(); if (save.disabled || !addTag()) return;
+        var out = {}, moved = function (i) { return i && i.value !== i.getAttribute('data-was'); }, emptied = null;
+        if (moved(status) && status.value) out.status = Number(status.value);
+        if (moved(priority) && priority.value) out.priority = Number(priority.value);
+        if (moved(type) && type.value) out.type = type.value;
+        var plus = tags.filter(function (x) { return !d.tags.some(function (y) { return same(x, y); }); }), minus = d.tags.filter(function (x) { return !tags.some(function (y) { return same(x, y); }); });
+        if (plus.length) out.add_tags = plus; if (minus.length) out.remove_tags = minus;
+        EDIT_FIELDS.forEach(function (f) { var i = inputs[f[0]]; if (!moved(i)) return; if (!i.value) { emptied = f[1]; return; } (out.fields = out.fields || {})[f[0]] = i.value; });
+        if (emptied) return fail(emptied + ' cannot be emptied from here. Put a value back, or empty it in Freshdesk.');
+        if (!Object.keys(out).length) return fail('Nothing has been changed yet.');
+        var label = status.options[status.selectedIndex] ? status.options[status.selectedIndex].text : '';
+        if (out.status && !window.confirm('Change ticket ' + t.ticket_id + ' to \u201C' + label + '\u201D?\n\nThe CMS sends no email, but Freshdesk\u2019s own rules may email the member when a status changes.')) return;
+        save.disabled = true; show(err, false);
+        api('/tickets/' + t.ticket_id + '/update', { method: 'POST', body: out }).then(function (r) {
+          save.disabled = false;
+          if (!r || r.ok === false) { fail((r && r.error) || 'Freshdesk did not accept the change.'); return; }
+          dlg.close(); listCache = {}; toast('Ticket ' + t.ticket_id + ' updated in Freshdesk.');
+          // Show the change at once; the next sync brings the ticket in full.
+          if (out.status) t.status = label; if (out.type) t.type = out.type; if (r.tags) t.tags = r.tags; if (out.priority) t.priority = r.changes.priority;
+          var id = state.caseId; if (state.data) renderTickets();
+          setTimeout(function () { if (state.caseId === id && !dlg.open) { delete caseCache[id]; loadCase(id); } }, 125000);
+        }).catch(function (e) { save.disabled = false; if (e.message !== 'signed out') fail((e.status === 400 && e.data && e.data.error) || 'Not saved. Check the connection and try again.'); });
+      };
+    }).catch(function (e) { if (e.message !== 'signed out' && openUpdate.token === token) { clear(body); fail('Could not read this ticket from Freshdesk. Try again in a minute.'); } });
   }
-  function openNew() {
-    var dlg = $('new-dialog'), c = state.caseId && state.data ? state.data.case : null;
-    newConfig().then(function (cfg) {
-      var sel = clear($('new-insurer'));
-      (cfg.insurers || []).forEach(function (i) { sel.appendChild(new Option(i.name, i.key)); });
-      var mine = c && (cfg.insurers || []).filter(function (i) { return i.name === c.insurer; })[0];
-      if (mine) sel.value = mine.key; else if (state.insurer) sel.value = state.insurer;
-      newTypes(cfg);
-      ['name', 'email', 'phone', 'policy', 'claim', 'subject', 'details'].forEach(function (k) { $('new-' + k).value = ''; });
-      if (c) { $('new-name').value = c.member_name || ''; $('new-policy').value = c.policy_no || ''; $('new-claim').value = c.claim_id || ''; }
-      show($('new-link-row'), !!c); $('new-link').checked = !!c;
-      if (c) $('new-link-text').textContent = 'Add it to this case (' + (c.member_name || c.case_ref || 'open case') + ')';
-      show($('new-error'), false); $('new-save').disabled = false;
-      if (dlg.showModal) dlg.showModal(); else dlg.setAttribute('open', '');
-      setTimeout(function () { (c ? $('new-type') : $('new-name')).focus(); }, 30);
-    });
-  }
-  function newError(t) { $('new-error').textContent = t; show($('new-error'), true); }
-  $('new-ticket').addEventListener('click', openNew);
-  $('new-insurer').addEventListener('change', function () { newConfig().then(newTypes); });
-  $('new-form').addEventListener('input', function () { show($('new-error'), false); });
-  $('new-cancel').addEventListener('click', function () { $('new-dialog').close(); });
-  $('new-form').addEventListener('submit', function (ev) {
-    ev.preventDefault();
-    var v = function (k) { return $('new-' + k).value.trim(); }, save = $('new-save');
-    if (save.disabled) return;
-    if (!v('type')) return newError('Choose the ticket type.');
-    if (v('name').length < 2) return newError('Give the member\u2019s name.');
-    if (!v('email') && !v('phone')) return newError('Give the member\u2019s email address or phone number, so Freshdesk knows who the ticket is for.');
-    if (v('subject').length < 3 || v('details').length < 3) return newError('Give a subject and say what the ticket is about.');
-    var linkTo = state.caseId && !$('new-link-row').hidden && $('new-link').checked ? state.caseId : null;
-    save.disabled = true; show($('new-error'), false);
-    api('/tickets/new', { method: 'POST', body: { insurer: v('insurer'), type: v('type'), name: v('name'), email: v('email'), phone: v('phone'), policy: v('policy'), claim: v('claim'), subject: v('subject'), details: $('new-details').value, case_id: linkTo } }).then(function (r) {
-      save.disabled = false;
-      if (!r || r.ok === false) return newError((r && r.error) || 'Freshdesk did not create the ticket.');
-      $('new-dialog').close(); listCache = {};
-      if (r.test) newConfig().then(function (cfg) { (cfg.tests = cfg.tests || []).push(r.ticket); });
-      toast((r.test ? 'Test ticket ' : 'Ticket ') + r.ticket + ' created in Freshdesk. ' + (r.linked ? 'It joins this case within two minutes.' : 'It appears in the lists within two minutes.'));
-      if (linkTo) setTimeout(function () { if (state.caseId === linkTo) { delete caseCache[linkTo]; loadCase(linkTo); } }, 125000);
-    }).catch(function (e) { save.disabled = false; if (e.message !== 'signed out') newError('Not created. Check the connection and try again.'); });
-  });
+  $('update-cancel').addEventListener('click', function () { $('update-dialog').close(); });
 
   function plain(s) {
     return String(s || '').replace(/Matched automatically: (Confirmed by the AI check|AI match[^:]*):/, function (m, a) { return /AI match/.test(a) ? a + ':' : 'AI match:'; })
@@ -1336,7 +1493,7 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
     }, 60000);
   }
   var slaTimer = null;
-  function slaBadge() { clearInterval(slaTimer); var go = function () { if (!document.hidden && !$('app').hidden) loadSla().catch(function () {}); }; setTimeout(go, 2500); slaTimer = setInterval(go, 600000); }
+  function slaBadge() { clearInterval(slaTimer); var go = function () { if (!document.hidden && !$('app').hidden) loadAlerts().catch(function () {}); }; setTimeout(go, 2500); slaTimer = setInterval(go, 600000); }
   function hint(on) { try { if (on) sessionStorage.setItem('cms_in', '1'); else sessionStorage.removeItem('cms_in'); } catch (e) { /* storage can be blocked */ } }
   function hinted() { try { return sessionStorage.getItem('cms_in') === '1'; } catch (e) { return false; } }
   function enter() { show($('login'), false); show($('app'), true); recall(); renderTabs(); route(); startPolling(); slaBadge(); }
@@ -1347,7 +1504,6 @@ try { document.body.dataset.build = '40'; } catch (e) { /* body not ready: harml
     api('/me').then(function (me) {
       var late = early && !state.me;
       state.me = me; hint(true);
-      show($('new-ticket'), !!(me.creating || (me.sending && me.role === 'admin')));
       $('who').textContent = me.name || me.email;
       $('who-initials').textContent = initials(me.name || me.email);
       if (!early) enter();

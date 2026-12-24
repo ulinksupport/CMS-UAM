@@ -43,32 +43,20 @@
       <div class="search-wrap">
         <input id="search" type="search" placeholder="Search claim no., ticket no., policy no., member name or phone" aria-label="Search cases">
       </div>
-      <button id="new-ticket" type="button" class="btn new-btn" hidden title="Create a ticket for something that came by phone or Viber"><span aria-hidden="true">+</span><span class="lbl"> New ticket</span></button>
       <select id="insurer" aria-label="Insurer"></select>
       <div class="who"><span id="who-initials" class="avatar"></span><span id="who" class="who-name"></span></div>
       <button id="logout" type="button" class="btn ghost">Sign out</button>
     </header>
 
-    <dialog id="new-dialog" class="sheet" aria-labelledby="new-title">
-      <form id="new-form" method="dialog" novalidate>
-        <h2 id="new-title">New ticket</h2>
-        <p class="muted small" id="new-what">For something that reached you by phone or Viber and has no ticket yet. It is created in Freshdesk and appears here within two minutes.</p>
-        <div class="sheet-grid">
-          <label>Insurer<select id="new-insurer" required></select></label>
-          <label>Ticket type<select id="new-type" required></select></label>
-          <label>Member name<input id="new-name" type="text" maxlength="80" required autocomplete="off"></label>
-          <label>Member email<input id="new-email" type="email" maxlength="200" autocomplete="off" placeholder="or give a phone number"></label>
-          <label>Phone<input id="new-phone" type="tel" maxlength="20" autocomplete="off" placeholder="+95 9 ..."></label>
-          <label><span>Policy number <span class="muted">(if known)</span></span><input id="new-policy" type="text" maxlength="60" autocomplete="off"></label>
-          <label><span>Claim number <span class="muted">(if known)</span></span><input id="new-claim" type="text" maxlength="60" autocomplete="off"></label>
-          <label class="wide">Subject<input id="new-subject" type="text" maxlength="200" required autocomplete="off"></label>
-          <label class="wide">What is it about?<textarea id="new-details" rows="4" maxlength="5000" required></textarea></label>
-          <label class="wide check" id="new-link-row" hidden><input id="new-link" type="checkbox" checked> <span id="new-link-text"></span></label>
-        </div>
-        <p id="new-error" class="form-error" role="alert" hidden></p>
+    <dialog id="update-dialog" class="sheet" aria-labelledby="update-title">
+      <form id="update-form" method="dialog" novalidate>
+        <h2 id="update-title">Update ticket</h2>
+        <p class="muted small" id="update-what"></p>
+        <div id="update-body"></div>
+        <p id="update-error" class="form-error" role="alert" hidden></p>
         <div class="sheet-actions">
-          <button type="button" class="btn ghost-dark" id="new-cancel">Cancel</button>
-          <button type="submit" class="btn primary" id="new-save">Create ticket</button>
+          <button type="button" class="btn ghost-dark" id="update-cancel">Cancel</button>
+          <button type="submit" class="btn primary" id="update-save">Save to Freshdesk</button>
         </div>
       </form>
     </dialog>
@@ -84,6 +72,7 @@
     </aside>
 
     <main>
+      <div id="sla-notice" class="sla-notice" role="status" hidden></div>
       <section id="page-view" hidden>
         <div class="page-head"><div><h1 id="page-title"></h1><p id="page-sub" class="muted small"></p></div></div>
         <div id="page-body"></div>

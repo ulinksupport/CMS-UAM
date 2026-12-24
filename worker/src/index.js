@@ -7,7 +7,7 @@ import { verifyPassword, signSession, readSession, parseCookies, pickMailbox } f
 
 const COOKIE = 'cms_session';
 // Raised with every update, and returned by /api/me, so anyone can see which version is actually live.
-const BUILD = 40;
+const BUILD = 41;
 const SESSION_HOURS = 12;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -312,7 +312,7 @@ async function fdFields(env, request, ticket, session) {
   return json(r.ok ? { ok: true } : { ok: false, error: fdProblem(r) });
 }
 
-// A new ticket, for something that reached the team by phone or Viber and has no ticket yet.
+// A new ticket. Off since 24 Dec 2026 and no longer in the dashboard: refused for everyone while write_settings.create_enabled is false.
 // The insurer and type must be ones the CMS already knows; everything typed is length-checked and escaped.
 const PHONE = /^\+?[0-9][0-9 ()-]{5,19}$/;
 const oneLine = (v, max) => String(v == null ? '' : v).replace(/\s+/g, ' ').trim().slice(0, max);
@@ -329,7 +329,7 @@ async function fdCreate(env, request, session) {
   if (subject.length < 3 || details.length < 3) return json({ ok: false, error: 'Give a subject and say what the ticket is about.' }, 400);
   if (caseId && !UUID.test(caseId)) return json({ error: 'bad_request' }, 400);
   const check = await rpc(env, 'cms_api_create_check', { p_actor: session.email, p_role: session.role || '', p_email: email });
-  if (!check || !check.allowed) return json({ ok: false, error: 'Creating tickets from the CMS is not switched on yet.' });
+  if (!check || !check.enabled || !check.allowed) return json({ ok: false, error: 'Creating tickets from the CMS is not switched on yet.' });
   const insurer = (check.insurers || []).find((i) => i.key === b.insurer);
   if (!insurer || !insurer.group_id) return json({ ok: false, error: 'Choose the insurer.' }, 400);
   if (!(insurer.types || []).includes(b.type)) return json({ ok: false, error: 'Choose the ticket type.' }, 400);
@@ -351,6 +351,94 @@ async function fdCreate(env, request, session) {
   if (caseId) { const l = await rpc(env, 'cms_api_ticket_created', { p_ticket: id, p_case: caseId, p_actor: session.email }).catch(() => null); linked = !!(l && l.linked); }
   return json({ ok: true, ticket: id, linked, test: !!check.test });
 }
+
+// ---------- updating a ticket: status, priority, type, tags and fields in one change ----------
+// The closing fields, plus the claim details the team fills in while a claim is worked on.
+const pastDate = CLOSING_FIELDS.cf_claim_submitted_date;
+const TICKET_FIELDS = {
+  ...CLOSING_FIELDS,
+  cf_claim_number: CLOSING_FIELDS.cf_policy_number,
+  cf_treatment_date: (v) => { const t = String(v || '').trim(); return /^20\d\d-\d\d-\d\d$/.test(t) && !isNaN(new Date(t + 'T00:00:00Z')) && new Date(t + 'T00:00:00Z').toISOString().slice(0, 10) === t ? t : undefined; },
+  cf_transfer_date: pastDate,
+  cf_claim_amount: (v) => { const t = String(v).replace(/,/g, '').trim(); return /^\d{1,10}(\.\d{1,2})?$/.test(t) ? Number(t) : undefined; },
+};
+const PRIORITIES = { 1: 'Low', 2: 'Medium', 3: 'High', 4: 'Urgent' };
+const okTag = (t) => typeof t === 'string' && t.trim().length >= 2 && t.trim().length <= 32 && !/[,;<>"\n\r\t]/.test(t);
+const tagKey = (t) => t.trim().toLowerCase();
+
+// What the ticket holds in Freshdesk at this moment, and what may be chosen.
+async function fdEdit(env, ticket, session) {
+  const gate = await fdGate(env, ticket, session);
+  if (gate.stop) return gate.stop;
+  if (!gate.check.updates) return json({ ok: false, error: 'Updating tickets from the CMS is not switched on yet.' });
+  const [t, opt] = await Promise.all([fd(env, `/tickets/${ticket}`), rpc(env, 'cms_api_ticket_options', { p_ticket: ticket }).catch(() => null)]);
+  if (!t.ok || !t.body) return json({ ok: false, error: t.status === 404 ? 'Freshdesk has no ticket with that number.' : fdProblem(t) });
+  const cf = t.body.custom_fields || {}, fields = {};
+  if (gate.check.fields) for (const k of Object.keys(TICKET_FIELDS)) fields[k] = cf[k] == null ? '' : cf[k];
+  return json({ ok: true, status: t.body.status, priority: t.body.priority, type: t.body.type || null, tags: t.body.tags || [], fields,
+    statuses: gate.check.statuses || [], closed_status: gate.check.closed_status, types: gate.check.type_change ? gate.check.types || [] : [], known_tags: (opt && opt.tags) || [] });
+}
+
+async function fdUpdate(env, request, ticket, session) {
+  const gate = await fdGate(env, ticket, session);
+  if (gate.stop) return gate.stop;
+  const c = gate.check;
+  if (!c.updates) return json({ ok: false, error: 'Updating tickets from the CMS is not switched on yet.' });
+  const b = await request.json().catch(() => ({}));
+  const bad = (error) => json({ ok: false, error }, 400);
+  const put = {}, changes = {};
+  if (b.status != null) {
+    const s = (c.statuses || []).find((x) => Number(x.code) === Number(b.status));
+    if (!s) return bad('That status is not one this insurer uses.');
+    put.status = Number(s.code); changes.status = s.label;
+  }
+  if (b.priority != null) {
+    if (!PRIORITIES[b.priority]) return bad('Choose one of the listed priorities.');
+    put.priority = Number(b.priority); changes.priority = PRIORITIES[b.priority];
+  }
+  if (b.type != null) {
+    if (!c.type_change) return bad('Changing the ticket type from the CMS is not switched on for this ticket.');
+    if (!(c.types || []).includes(b.type)) return bad('Choose one of the listed types.');
+    put.type = b.type; changes.type = b.type;
+  }
+  if (b.fields != null) {
+    if (!c.fields) return bad('Filling in ticket fields from the CMS is not switched on yet.');
+    const custom = {};
+    for (const key of Object.keys(Object(b.fields))) {
+      if (!Object.hasOwn(TICKET_FIELDS, key)) return bad('That field cannot be changed from the CMS.');
+      const v = TICKET_FIELDS[key](b.fields[key]);
+      if (v === undefined) return bad('One of the values is not in the form Freshdesk accepts. Check the dates and the numbers.');
+      custom[key] = v;
+    }
+    // Only the names of the fields are logged, never what was typed.
+    if (Object.keys(custom).length) { put.custom_fields = custom; changes.fields = Object.keys(custom); }
+  }
+  const list = (v) => (Array.isArray(v) ? v : []);
+  const plus = list(b.add_tags), minus = list(b.remove_tags);
+  if (plus.length > 10 || minus.length > 20 || !plus.every(okTag) || !minus.every((t) => typeof t === 'string')) return bad('A tag is 2 to 32 characters, without commas or quotation marks.');
+  if (plus.length || minus.length) {
+    // Freshdesk replaces the whole list of tags, so start from the list as it is right now and keep every tag nobody asked to change.
+    const now = await fd(env, `/tickets/${ticket}`);
+    if (!now.ok || !now.body || !Array.isArray(now.body.tags)) return json({ ok: false, error: 'Freshdesk did not answer just now, so nothing was changed. Try again in a minute.' });
+    const drop = new Set(minus.map(tagKey)), have = new Set(now.body.tags.map(tagKey));
+    const added = [];
+    for (const t of plus) if (!have.has(tagKey(t))) { have.add(tagKey(t)); added.push(t.trim()); }
+    const removed = now.body.tags.filter((t) => drop.has(tagKey(t)));
+    if (added.length || removed.length) {
+      put.tags = now.body.tags.filter((t) => !drop.has(tagKey(t))).concat(added.filter((t) => !drop.has(tagKey(t))));
+      if (added.length) changes.tags_added = added;
+      if (removed.length) changes.tags_removed = removed;
+    }
+  }
+  if (!Object.keys(put).length) return bad('Nothing to change.');
+  const r = await fd(env, `/tickets/${ticket}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(put) });
+  await fdLog(env, ticket, session.email, 'update', { changes }, r.ok, r.ok ? null : fdProblem(r));
+  if (r.ok) return json({ ok: true, changes, tags: put.tags || null });
+  const missing = fdMissing(r);
+  if (missing.length) return json({ ok: false, missing, error: 'Freshdesk saved nothing yet. It needs these filled in first: ' + missing.join(', ') + '.' });
+  return json({ ok: false, error: fdProblem(r) });
+}
+
 async function fdType(env, request, ticket, session) {
   const gate = await fdGate(env, ticket, session);
   if (gate.stop) return gate.stop;
@@ -555,9 +643,9 @@ export default {
       if (path === '/api/me' && request.method === 'GET') {
         // "sending" tells the dashboard whether to offer replying and status changes from the CMS.
         let sending = false;
-        let notes = false; let fields = false; let creating = false; let typing = false;
-        if (env.FRESHDESK_API_KEY) await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => { sending = !!(c && c.enabled); notes = sending && !!(c && c.notes); fields = sending && !!(c && c.fields); creating = sending && !!(c && c.creating); typing = sending && !!(c && c.type_change); }).catch(() => {});
-        return json({ name: session.name, role: session.role, email: session.email, sending, notes, fields, creating, typing, build: BUILD });
+        let notes = false; let fields = false; let creating = false; let typing = false; let updates = false;
+        if (env.FRESHDESK_API_KEY) await rpc(env, 'cms_api_write_check_v2', { p_ticket: 0, p_actor: session.email, p_role: session.role || '' }).then((c) => { sending = !!(c && c.enabled); notes = sending && !!(c && c.notes); fields = sending && !!(c && c.fields); creating = sending && !!(c && c.creating); typing = sending && !!(c && c.type_change); updates = sending && !!(c && c.updates); }).catch(() => {});
+        return json({ name: session.name, role: session.role, email: session.email, sending, notes, fields, creating, typing, updates, build: BUILD });
       }
 
       if (path === '/api/summary' && request.method === 'GET') {
@@ -567,6 +655,17 @@ export default {
       if (path === '/api/sla' && request.method === 'GET') {
         const insurer = url.searchParams.get('insurer');
         return json(await rpc(env, 'cms_api_sla', { p_insurer: insurer && /^[a-z0-9_]{1,40}$/.test(insurer) ? insurer : null, p_days: [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30 }));
+      }
+
+      if ((path === '/api/sla/alerts' || path === '/api/sla/patterns') && request.method === 'GET') {
+        const insurer = url.searchParams.get('insurer'), args = { p_insurer: insurer && /^[a-z0-9_]{1,40}$/.test(insurer) ? insurer : null };
+        if (path === '/api/sla/alerts') return json(await rpc(env, 'cms_api_sla_alerts', args));
+        return json(await rpc(env, 'cms_api_sla_patterns', { ...args, p_days: [7, 30, 90].includes(Number(url.searchParams.get('days'))) ? Number(url.searchParams.get('days')) : 30 }));
+      }
+      const ackId = path.match(/^\/api\/sla\/alerts\/(\d{1,12})\/handled$/);
+      if (ackId && request.method === 'POST') {
+        const b = await request.json().catch(() => ({}));
+        return json(await rpc(env, 'cms_api_sla_ack', { p_id: Number(ackId[1]), p_actor: actor, p_note: oneLine(b.note, 300) || null, p_undo: b.undo === true }));
       }
 
       if (path === '/api/cases' && request.method === 'GET') {
@@ -746,6 +845,11 @@ export default {
         return json({ enabled: !!(c && c.enabled), tests: (c && c.tests) || [], insurers: ((c && c.insurers) || []).map((i) => ({ key: i.key, name: i.name, types: i.types || [] })) });
       }
       if (path === '/api/tickets/new' && request.method === 'POST') return await fdCreate(env, request, session);
+
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/edit$/);
+      if (m && request.method === 'GET') return await fdEdit(env, Number(m[1]), session);
+      m = path.match(/^\/api\/tickets\/(\d{1,12})\/update$/);
+      if (m && request.method === 'POST') return await fdUpdate(env, request, Number(m[1]), session);
 
       m = path.match(/^\/api\/tickets\/(\d{1,12})\/type$/);
       if (m && request.method === 'POST') return await fdType(env, request, Number(m[1]), session);

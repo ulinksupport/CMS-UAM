@@ -442,7 +442,7 @@ test('api flow', async (t) => {
     const adminCookie = adminIn.headers.get('set-cookie').split(';')[0];
     why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie: adminCookie } }), on);
     assert.equal(why.status, 200); const w = await why.json();
-    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 40); assert.ok(!JSON.stringify(w).includes('files.example'));
+    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 41); assert.ok(!JSON.stringify(w).includes('files.example'));
     // a stored answer is used as it is, without asking the file host at all: whole even though the slice says cut off...
     fileVerdict = 'ok'; r = await open(); assert.equal(r.status, 302); assert.equal(ranged(), 0);
     // ...and cut off even when the file host would hand back the whole file
@@ -477,7 +477,9 @@ test('api flow', async (t) => {
     const made = () => calls.filter((c) => c.url.endsWith('.freshdesk.com/api/v2/tickets') && c.method === 'POST');
     createCheck = { allowed: false, insurers: [] };
     calls = []; assert.equal((await call(good)).d.ok, false); assert.equal(made().length, 0);
-    createCheck = { allowed: true, test: false, insurers: [{ key: 'aya_sompo', name: 'AYA SOMPO', group_id: 77, types: ['Complaints', 'LOG'] }] };
+    createCheck = { enabled: false, allowed: true, insurers: [] };
+    calls = []; assert.equal((await call(good)).d.ok, false); assert.equal(made().length, 0);
+    createCheck = { enabled: true, allowed: true, test: false, insurers: [{ key: 'aya_sompo', name: 'AYA SOMPO', group_id: 77, types: ['Complaints', 'LOG'] }] };
     for (const bad of [{ ...good, insurer: 'nobody' }, { ...good, type: 'P.Portal New Case' }, { ...good, email: '', phone: '' }, { ...good, email: 'not an address' }, { ...good, name: '' }, { ...good, details: '' }, { ...good, case_id: 'x' }, { ...good, email: '', phone: 'call me' }]) {
       calls = []; assert.equal((await call(bad)).d.ok === true, false, JSON.stringify(bad)); assert.equal(made().length, 0);
     }
@@ -506,6 +508,54 @@ test('api flow', async (t) => {
     calls = []; assert.equal((await call('Complaints')).d.ok, true);
     assert.deepEqual(JSON.parse(calls.find((c) => c.url.endsWith('/tickets/779')).body), { type: 'Complaints' });
     assert.equal(JSON.parse(calls.find((c) => c.url.endsWith('/rpc/cms_api_write_log')).body).p_action, 'type');
+  });
+
+  await t.test('a ticket update changes only what was asked and keeps every other tag', async () => {
+    const on = { ...env, FRESHDESK_API_KEY: 'fd-key' }, keep = globalThis.fetch;
+    let tags = ['Case Closed', 'AYA Sompo 1st reminder'], answer = null;
+    globalThis.fetch = async (url, init = {}) => {
+      if (!String(url).endsWith('.freshdesk.com/api/v2/tickets/888')) return keep(url, init);
+      calls.push({ url: String(url), method: init.method || 'GET', body: init.body });
+      if (init.method === 'PUT') return answer || new Response(JSON.stringify({ id: 888 }), { status: 200 });
+      return tags ? new Response(JSON.stringify({ id: 888, status: 23, priority: 3, type: 'LOG', tags, custom_fields: { cf_claim_number: 'C-1', cf_secret: 'x' } }), { status: 200 }) : new Response('{}', { status: 500 });
+    };
+    const call = async (b) => { calls = []; const r = await worker.fetch(post('/api/tickets/888/update', b, { cookie }), on); return { status: r.status, d: await r.json() }; };
+    const puts = () => calls.filter((c) => c.method === 'PUT').map((c) => JSON.parse(c.body));
+    const log = () => JSON.parse(calls.find((c) => c.url.endsWith('/rpc/cms_api_write_log')).body);
+    writeCheck = { allowed: true, updates: false, fields: true, type_change: true, types: ['LOG', 'Complaints'], statuses: [{ code: 23, label: 'JD1-Pending Doc' }, { code: 5, label: 'Closed' }], closed_status: 5 };
+    assert.equal((await call({ priority: 4 })).d.ok, false); assert.equal(puts().length, 0);
+    assert.equal((await (await worker.fetch(req('/api/tickets/888/edit', { headers: { cookie } }), on)).json()).ok, false);
+    writeCheck.updates = true;
+    for (const bad of [{}, { status: 999 }, { priority: 9 }, { type: 'Nope' }, { fields: { cf_secret: 'x' } }, { fields: { constructor: 'x' } }, { fields: { cf_treatment_date: '2026-02-31' } }, { fields: { cf_claim_amount: '-5' } }, { add_tags: ['a,b'] }, { add_tags: ['x'.repeat(33)] }, { add_tags: [5] }, { add_tags: ['Case Closed'] }]) {
+      assert.equal((await call(bad)).status, 400, JSON.stringify(bad)); assert.equal(puts().length, 0);
+    }
+    const edit = await (await worker.fetch(req('/api/tickets/888/edit', { headers: { cookie } }), on)).json();
+    assert.equal(edit.status, 23); assert.equal(edit.fields.cf_claim_number, 'C-1'); assert.ok(!('cf_secret' in edit.fields)); assert.deepEqual(edit.tags, tags);
+    // tags: the current list is read first, so nothing else is lost; adding one that is there under other capitals does nothing
+    assert.equal((await call({ add_tags: ['VIP', 'case closed'], remove_tags: ['aya sompo 1st reminder', 'not there'] })).d.ok, true);
+    assert.deepEqual(puts(), [{ tags: ['Case Closed', 'VIP'] }]);
+    assert.deepEqual(log().p_detail, { changes: { tags_added: ['VIP'], tags_removed: ['AYA Sompo 1st reminder'] } });
+    // everything in one change, and the log never holds what was typed in a field
+    assert.equal((await call({ status: 5, priority: 4, type: 'Complaints', fields: { cf_claim_number: '2612110049', cf_claim_amount: '120,000' } })).d.ok, true);
+    assert.deepEqual(puts(), [{ status: 5, priority: 4, type: 'Complaints', custom_fields: { cf_claim_number: '2612110049', cf_claim_amount: 120000 } }]);
+    assert.equal(log().p_action, 'update'); assert.ok(!JSON.stringify(log()).includes('2612110049'));
+    // when the current tags cannot be read, nothing is written
+    tags = null; assert.equal((await call({ add_tags: ['VIP'] })).d.ok, false); assert.equal(puts().length, 0); tags = [];
+    answer = new Response(JSON.stringify({ errors: [{ field: 'custom_fields.cf_policy_number' }] }), { status: 400 });
+    assert.deepEqual((await call({ status: 5 })).d.missing, ['Policy Number']);
+    globalThis.fetch = keep;
+  });
+
+  await t.test('SLA alerts and patterns need a session, pass checked values, and record who handled an alert', async () => {
+    for (const p of ['/api/sla/alerts', '/api/sla/patterns']) assert.equal((await worker.fetch(req(p), env)).status, 401);
+    calls = [];
+    await worker.fetch(req('/api/sla/alerts?insurer=jti', { headers: { cookie } }), env);
+    await worker.fetch(req('/api/sla/patterns?insurer=x%27&days=5', { headers: { cookie } }), env);
+    await worker.fetch(post('/api/sla/alerts/12/handled', { note: '  Called   the hospital ' }, { cookie }), env);
+    const sent = (fn) => JSON.parse(calls.find((c) => c.url.endsWith('/rpc/' + fn)).body);
+    assert.deepEqual(sent('cms_api_sla_alerts'), { p_insurer: 'jti' });
+    assert.deepEqual(sent('cms_api_sla_patterns'), { p_insurer: null, p_days: 30 });
+    const ack = sent('cms_api_sla_ack'); assert.equal(ack.p_id, 12); assert.equal(ack.p_note, 'Called the hospital'); assert.equal(ack.p_undo, false); assert.ok(ack.p_actor.includes('@'));
   });
 
   await t.test('only a listed test ticket can be deleted, and finding tickets by email is for admins', async () => {
