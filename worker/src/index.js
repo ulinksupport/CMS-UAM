@@ -7,7 +7,7 @@ import { verifyPassword, signSession, readSession, parseCookies, pickMailbox } f
 
 const COOKIE = 'cms_session';
 // Raised with every update, and returned by /api/me, so anyone can see which version is actually live.
-const BUILD = 37;
+const BUILD = 39;
 const SESSION_HOURS = 12;
 const MAX_FAILED = 5;
 const LOCK_MINUTES = 15;
@@ -57,14 +57,26 @@ function openai(env, payload) {
   });
 }
 
+// Added to the brief instructions, so a brief written by Refresh has the same timeline as the automatic ones: every email cited, stages marked.
+const TIMELINE_RULES = [
+  '',
+  'EVERY-EMAIL RULE (overrides any earlier instruction to leave emails out of the chronology):',
+  '- Every event whose kind starts with "email" must be cited in the chronology, including approvals, acknowledgements, reminders, chasers and resends.',
+  '- A chronology line may cite several event ids in its source field, separated by commas, only when the emails are true repeats (the same sender saying the same thing). Say in the text that it was sent more than once.',
+  '- Emails that say different things get their own lines. Never invent an id.',
+  '',
+  'STAGES: on the chronology line where a new claim stage starts, add "stage" with one of: documents, assessment, approved, rejected, payment, paid, complaint, closed. Leave it out on every other line.',
+].join('\n');
+
 // Writes the AI brief for one case straight away. The warmer workflow still picks the case up if this fails.
 async function writeBrief(env, caseId) {
   const job = await rpc(env, 'cms_ai_job', { p_case: caseId });
   if (!job || !job.messages) return;
   const model = job.model || 'gpt-4.1-mini';
   // gpt-4 models take a temperature; the gpt-6 models take a reasoning effort instead. Both get an output cap.
-  const extra = /^gpt-4/.test(model) ? { temperature: 0.2, max_tokens: 6000 } : { reasoning_effort: 'low', max_completion_tokens: 6000 };
-  const res = await openai(env, Object.assign({ model, response_format: { type: 'json_object' }, messages: job.messages }, extra));
+  const extra = /^gpt-4/.test(model) ? { temperature: 0.2, max_tokens: 8000 } : { reasoning_effort: 'low', max_completion_tokens: 8000 };
+  const messages = job.messages.map((x) => (x.role === 'system' ? { ...x, content: `${x.content}\n${TIMELINE_RULES}` } : x));
+  const res = await openai(env, Object.assign({ model, response_format: { type: 'json_object' }, messages }, extra));
   if (!res.ok) { console.log('brief failed', res.status); return; }
   const data = await res.json();
   const content = data && data.choices && data.choices[0] && data.choices[0].message ? data.choices[0].message.content : null;
@@ -420,7 +432,10 @@ async function chat(env, ctx, caseId, question, actor) {
   if (!env.OPENAI_API_KEY) return json({ ok: false, error: 'The AI chat is not switched on yet.' });
   const start = await rpc(env, 'cms_api_chat_start', { p_case: caseId, p_question: question, p_actor: actor });
   if (!start || start.ok === false) return json(start || { ok: false, error: 'Could not start the chat.' });
-  const res = await openai(env, { model: start.model || 'gpt-4.1-mini', temperature: 0.2, stream: true, messages: start.messages });
+  const model = start.model || 'gpt-4.1-mini';
+  // gpt-6 models refuse a temperature; reasoning is off there so the first words still come quickly.
+  const extra = /^gpt-4/.test(model) ? { temperature: 0.2 } : { reasoning_effort: 'none' };
+  const res = await openai(env, Object.assign({ model, stream: true, messages: start.messages }, extra));
   if (!res.ok || !res.body) {
     console.log('chat failed', res.status);
     return json({ ok: false, error: 'The assistant could not answer just now. Try again in a moment.' });

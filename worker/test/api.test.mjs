@@ -17,6 +17,7 @@ let fileRange = '';
 let fileEnc = null;
 let fdTickets = {};
 let fdConvs = {};
+let aiJob = { case_id: 'c', fingerprint: 'fp', model: 'm', messages: [{ role: 'user', content: 'x' }] };
 let chatStart = { ok: true, model: 'm', messages: [{ role: 'user', content: 'q' }] };
 
 function mockDb() {
@@ -54,7 +55,7 @@ function mockDb() {
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555') && init.method === 'PUT') return new Response(JSON.stringify({ id: 555, status: 5 }), { status: 200 });
     if (u.endsWith('.freshdesk.com/api/v2/tickets/555') && init.method === 'DELETE') return new Response(null, { status: 204 });
     if (u.endsWith('/rpc/cms_api_chat_start')) return new Response(JSON.stringify(chatStart), { status: 200 });
-    if (u.endsWith('/rpc/cms_ai_job')) return new Response(JSON.stringify({ case_id: 'c', fingerprint: 'fp', model: 'm', messages: [{ role: 'user', content: 'x' }] }), { status: 200 });
+    if (u.endsWith('/rpc/cms_ai_job')) return new Response(JSON.stringify(aiJob), { status: 200 });
     if (u.startsWith('https://api.openai.com/')) {
       const sent = JSON.parse(init.body);
       if (sent.stream) {
@@ -200,6 +201,29 @@ test('api flow', async (t) => {
     await Promise.all(pending);
     const saved = calls.find((c) => c.url.endsWith('/rpc/cms_ai_save'));
     assert.equal(JSON.parse(saved.body).p_fingerprint, 'fp');
+  });
+
+  await t.test('each model family gets the settings it accepts, and Refresh asks for every email and the stages', async () => {
+    const id = '3dd8479b-50e9-427e-885a-526590d34262';
+    const on = { ...env, OPENAI_API_KEY: 'sk-test' };
+    const keepJob = aiJob, keepChat = chatStart;
+    const run = async (kind, model) => {
+      const messages = [{ role: 'system', content: 'rules' }, { role: 'user', content: 'x' }];
+      aiJob = { case_id: 'c', fingerprint: 'fp', model, messages }; chatStart = { ok: true, model, messages };
+      calls = []; const pending = [];
+      const res = await worker.fetch(post(`/api/cases/${id}/${kind}`, { question: 'Where is it?' }, { cookie }), on, { waitUntil: (p) => pending.push(p) });
+      await res.text(); await Promise.all(pending);
+      return JSON.parse(calls.find((c) => c.url.startsWith('https://api.openai.com/')).body);
+    };
+    const b4 = await run('brief', 'gpt-4.1'), b6 = await run('brief', 'gpt-6-luna'), c4 = await run('chat', 'gpt-4.1'), c6 = await run('chat', 'gpt-6-luna');
+    aiJob = keepJob; chatStart = keepChat;
+    assert.deepEqual([b4.temperature, b4.max_tokens, b4.reasoning_effort], [0.2, 8000, undefined]);
+    assert.deepEqual([b6.temperature, b6.max_tokens, b6.reasoning_effort, b6.max_completion_tokens], [undefined, undefined, 'low', 8000]);
+    assert.match(b6.messages[0].content, /^rules\n[\s\S]*EVERY-EMAIL RULE[\s\S]*STAGES/);
+    assert.equal(b6.messages[1].content, 'x');
+    assert.deepEqual([c4.temperature, c4.reasoning_effort, c4.stream], [0.2, undefined, true]);
+    assert.deepEqual([c6.temperature, c6.reasoning_effort, c6.stream], [undefined, 'none', true]);
+    assert.equal(c6.messages[0].content, 'rules');
   });
 
   await t.test('files open through a fresh Freshdesk link, only when signed in and switched on', async () => {
@@ -391,7 +415,7 @@ test('api flow', async (t) => {
     const adminCookie = adminIn.headers.get('set-cookie').split(';')[0];
     why = await worker.fetch(req(`/api/events/${id}/files/0?why=1`, { headers: { cookie: adminCookie } }), on);
     assert.equal(why.status, 200); const w = await why.json();
-    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 37); assert.ok(!JSON.stringify(w).includes('files.example'));
+    assert.equal(w.verdict, 'cut_off'); assert.equal(w.seen.status, 206); assert.equal(w.seen.judged, true); assert.equal(w.build, 39); assert.ok(!JSON.stringify(w).includes('files.example'));
     // a stored answer is used as it is, without asking the file host at all: whole even though the slice says cut off...
     fileVerdict = 'ok'; r = await open(); assert.equal(r.status, 302); assert.equal(ranged(), 0);
     // ...and cut off even when the file host would hand back the whole file

@@ -1,6 +1,6 @@
 // Ulink Myanmar CMS dashboard. Plain JavaScript, no build step.
 // Version of the dashboard files, raised with every update: document.body.dataset.build shows what is live.
-try { document.body.dataset.build = '38'; } catch (e) { /* body not ready: harmless */ }
+try { document.body.dataset.build = '39'; } catch (e) { /* body not ready: harmless */ }
 // Every value from the server is written with textContent, never as HTML.
 (function () {
   'use strict';
@@ -36,7 +36,13 @@ try { document.body.dataset.build = '38'; } catch (e) { /* body not ready: harml
   var VIEWS = [['summary', 'Story'], ['all', 'Everything'], ['email', 'Emails'], ['notes', 'Notes'], ['files', 'Files']];
   var ACTOR = { member: 'Member', provider: 'Provider', insurer: 'Insurer', ulink: 'Ulink' };
   var DIRECTION = { email_in: 'Email in', email_out: 'Email out', ticket_created: 'New ticket', note: 'Internal note' };
-  var STAGE_NAME = { documents: 'Documents', assessment: 'Assessment', approved: 'Approved', rejected: 'Rejected', payment: 'Payment', paid: 'Paid', complaint: 'Complaint', closed: 'Closed' };
+  var STAGE_NAME = { intake: 'Received', documents: 'Documents', assessment: 'Assessment', approved: 'Approved', rejected: 'Rejected', payment: 'Payment', paid: 'Paid', complaint: 'Complaint', closed: 'Closed' };
+  // The brief marks only the line where a stage starts. Carry it forward in time, so every line knows its stage (lines are newest first).
+  function stageOfLines(lines) {
+    var out = [], now = lines.some(function (l) { return STAGE_NAME[l.stage]; }) ? 'intake' : null;
+    for (var i = lines.length - 1; i >= 0; i--) { if (STAGE_NAME[lines[i].stage]) now = lines[i].stage; out[i] = now; }
+    return out;
+  }
   function srcIds(src) { return String(src || '').split(/[\s,;]+/).filter(Boolean); }
   // One plain line about money, from the tickets themselves (no AI): approved amount and how far payment has got.
   function paymentLine() {
@@ -44,7 +50,7 @@ try { document.body.dataset.build = '38'; } catch (e) { /* body not ready: harml
     d.tickets.forEach(function (t) {
       var fl = t.fields || {}, amt = String(fl.cf_approved_claim_amount == null ? '' : fl.cf_approved_claim_amount).trim();
       if (!amt || /^[-0.\s]*$/.test(amt)) return;
-      var st = String(t.status || ''), pay = /JD4-Closed/i.test(st) ? 'payment stage closed (' + st + ')' : /JD4-Pending Payment/i.test(st) ? 'waiting for payment' : /JD4-Error/i.test(st) ? 'payment error (' + st + ')' : 'no payment status yet';
+      var st = String(t.status || ''), pay = /JD4-Closed/i.test(st) ? 'payment stage closed (' + st + ')' : /JD4-Pending Payment/i.test(st) ? 'waiting for payment' : /JD4-Error/i.test(st) ? 'payment error (' + st + ')' : /JD4/i.test(st) ? 'with the payment team (' + st + ')' : /^(closed|resolved)$/i.test(st.trim()) ? 'ticket closed; Freshdesk does not show whether it was paid' : 'no payment status yet';
       out.push('Ticket ' + t.ticket_id + ': approved ' + amt + ', ' + pay);
     });
     return out.length ? out.join('  \u00b7  ') : '';
@@ -825,9 +831,10 @@ try { document.body.dataset.build = '38'; } catch (e) { /* body not ready: harml
       if (pay) box.appendChild(el('div', 'pay-line', pay));
       var byPrefix = {};
       d.events.forEach(function (e) { byPrefix['e_' + String(e.id).slice(0, 8)] = e; });
+      var stages = stageOfLines(shown);
       shown.forEach(function (l, i) {
-        // Newest first, so a stage divider sits above the first line of that stage.
-        if (l.stage && STAGE_NAME[l.stage] && !state.keyOnly) box.appendChild(el('div', 'stage-divider', STAGE_NAME[l.stage]));
+        // Newest first, so a stage heading sits above the newest line of that stage and covers everything down to the next heading.
+        if (stages[i] && stages[i] !== stages[i - 1] && !state.keyOnly) box.appendChild(el('div', 'stage-divider', STAGE_NAME[stages[i]]));
         var row = el('div', 'line' + (l.key ? ' key' : '') + (l.raw ? ' raw' : '') + (l.source === 'status_change' ? ' status-line' : '')), right = el('div'), meta = el('div', 'line-meta');
         if (ACTOR[l.actor]) meta.appendChild(el('span', 'actor ' + l.actor, ACTOR[l.actor]));
         var ids = srcIds(l.source), first = byPrefix[ids[0]];
